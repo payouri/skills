@@ -1,16 +1,20 @@
 ---
 name: land
-description: Land a finished branch on trunk — rebase onto the current trunk, re-run the gate, fast-forward trunk to the branch tip, close the issue, and dispose of the branch and its worktree. Use when the user says land it, asks to rebase and fast-forward trunk to the branch tip, or asks to close the issue and clean up the branch and worktree.
-argument-hint: "[branch or worktree, default the current one]"
+description: Land a finished branch onto its base branch — rebase onto the base's current tip, re-run the gate, fast-forward the base to the branch tip, close the issue, and dispose of the branch and its worktree. Use when the user says land it, asks to rebase and fast-forward a base branch to the branch tip, or asks to close the issue and clean up the branch and worktree.
+argument-hint: "[branch or worktree, default the current one] [base branch, default the repo's default branch]"
 ---
 
 # Land
 
-One finished branch becomes one fast-forward on trunk, and everything it used goes away. Landing is
-the endpoint: after it, the branch, the worktree, and the issue have no reason to exist.
+One finished branch becomes one fast-forward on its **base**, and everything it used goes away.
+Landing is the endpoint: after it, the branch, the worktree, and the issue have no reason to exist.
 
-Nothing here touches the remote until the last step asks. Trunk is local until the human says
-otherwise, and a local trunk is cheap to reset if they dislike a landing.
+The base is usually trunk — `main`, the repo's default branch — and that is the default here. It can
+also be an epic's feature branch, when the thing landing is one sub-task of many. Same sequence
+either way; the two places the distinction bites are called out where they bite.
+
+Nothing here touches the remote until the last step asks. The base stays local until the human says
+otherwise, and a local base is cheap to reset if they dislike a landing.
 
 For the fleet version of this act — many branches landing in one run, behind a mutex — see
 [orchestrate-backlog/LANDING.md](../orchestrate-backlog/LANDING.md). The rules below are the same
@@ -18,8 +22,14 @@ rules; that file adds only what concurrency demands.
 
 ## 1. Name the landing
 
-Establish, and say back in one line: the **branch**, the **trunk** it lands on (`main` unless the
-repo says otherwise), the **primary checkout** to fast-forward from, and the **issue** it closes.
+Establish, and say back in one line: the **branch**, the **base** it lands on, the **primary
+checkout** to fast-forward from, and the **issue** it closes.
+
+Take the base from the invocation if it was given. Otherwise it is the repo's default branch:
+
+```sh
+git symbolic-ref --short refs/remotes/origin/HEAD   # e.g. origin/main
+```
 
 `git worktree list` gives you the branch/worktree pairs and the primary checkout — it is the first
 entry. Find the issue from the branch name, the commit messages, or the user; if the work closes no
@@ -38,24 +48,28 @@ show the user what you are about to drop and let them decide.
 
 **Done when** `git status --porcelain` in the worktree is empty.
 
-## 3. Rebase onto the current trunk
+## 3. Rebase onto the base's current tip
 
 Record the branch's tip first — it is the only way back if the gate goes red:
 
 ```sh
 git rev-parse HEAD          # keep this SHA
 git fetch origin
-git rebase origin/<trunk>
+git rebase <base>
 ```
 
-Rebase onto trunk's **current** tip, never a recorded base — trunk moved while this branch was
-being built. Hand conflicts to `/resolving-merge-conflicts` — [Matt Pocock's skill](https://github.com/mattpocock/skills/blob/main/skills/engineering/resolving-merge-conflicts/SKILL.md),
+Rebase onto `origin/<base>` when the base tracks the remote, and onto the local `<base>` when it
+does not — an epic's feature branch often exists only locally, and rebasing onto a remote ref that
+lags it lands stale work.
+
+Use the base's **current** tip, never a recorded base: it moved while this branch was being built.
+Hand conflicts to `/resolving-merge-conflicts` — [Matt Pocock's skill](https://github.com/mattpocock/skills/blob/main/skills/engineering/resolving-merge-conflicts/SKILL.md),
 which traces each hunk back to the intent that produced it and always finishes the rebase rather
 than aborting it. If it is not installed, resolve to the same standard: preserve both intents where
 they fit, and invent no new behaviour.
 
-**Done when** the branch sits directly on `origin/<trunk>`, the rebase is no longer in progress, and
-you still hold the pre-rebase SHA.
+**Done when** the branch sits directly on the base's current tip, the rebase is no longer in
+progress, and you still hold the pre-rebase SHA.
 
 ## 4. Re-run the gate
 
@@ -66,32 +80,37 @@ code that passed in isolation, and only a post-rebase run catches it.
 If the gate goes **red** and a genuine fix attempt does not clear it, put the branch back where you
 found it — `git reset --hard <pre-rebase SHA>` — and stop. Say what failed. `--abort` is no longer
 available here: the rebase finished, so the failure is in the rebased code, not in the rebase. A red
-trunk costs the human far more than an unlanded branch.
+base costs the human far more than an unlanded branch, and reddening trunk costs most of all.
 
 **Done when** the gate is green on the rebased tip, or the branch is back at its pre-rebase SHA and
 you have stopped.
 
-## 5. Fast-forward trunk
+## 5. Fast-forward the base
 
 ```sh
 git -C <primary> merge --ff-only <branch>
 ```
 
-It must be a fast-forward — you just rebased, so a refusal means trunk moved underneath you. Fetch
-and redo step 3. Never substitute a merge commit, a reset, or `-D` force to make it go through.
+It must be a fast-forward — you just rebased, so a refusal means the base moved underneath you.
+Fetch and redo step 3. Never substitute a merge commit, a reset, or `-D` force to make it go
+through.
 
-**Done when** trunk's tip is the branch's tip.
+**Done when** the base's tip is the branch's tip.
 
 ## 6. Close on land, and only on land
 
-Close the issue now, with a comment naming the commit that landed it. Before the fast-forward, open
-is the truth; after it, open is a lie — and anything blocked by this issue stays blocked until it
-closes.
+**When the base is trunk**, close the issue now, with a comment naming the commit that landed it.
+Before the fast-forward, open is the truth; after it, open is a lie — and anything blocked by this
+issue stays blocked until it closes.
 
-An issue whose branch did not land stays open.
+**When the base is anything else**, the work has not reached trunk yet, so the issue stays open.
+Comment with the commit and the base it landed on, and say in your report that closing waits on that
+base landing in turn.
 
-**Done when** the issue is closed and its comment names the landed commit, or you have said there
-was no issue.
+An issue whose branch did not land stays open either way.
+
+**Done when** the issue is closed, or deliberately left open with a comment recording where the work
+went, or you have said there was no issue.
 
 ## 7. Dispose
 
@@ -111,7 +130,7 @@ resisted and why.
 
 ## 8. Offer the push
 
-Report in one line: the issue that closed, the commit now on trunk, and how far ahead of `origin`
-trunk sits. Then ask whether to push. The remote is the human's; they say when.
+Report in one line: the issue that closed or is waiting, the commit now on the base, and how far
+ahead of `origin` the base sits. Then ask whether to push. The remote is the human's; they say when.
 
 **Done when** the user has answered, and you have pushed only if they said so.

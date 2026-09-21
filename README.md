@@ -7,7 +7,7 @@ A collection of agent skills.
 - [orchestrate-implementation](orchestrate-implementation/SKILL.md) — Orchestrate implementation of an epic/task and its open sub-tasks end-to-end using parallel sub-agents in isolated git worktrees, with strict implement/review separation, per-tier model selection, and HITL escalation on risk.
 - [orchestrate-backlog](orchestrate-backlog/SKILL.md) — Same fleet machinery aimed at the whole tracker instead of one epic: drains every open `ready-for-agent` issue, 4 tasks in flight at a time, landing each on its own branch without merging, pushing, or closing anything.
 - [adversarial-code-review](adversarial-code-review/SKILL.md) — Red-team a diff one lens at a time (Bugs, Maintainability, Security, Standards, Spec), then refute every finding before it reaches you. Ships its own `rulebooks/`.
-- [land](land/SKILL.md) — Land one finished branch on trunk: rebase onto the current trunk, re-run the gate, fast-forward trunk, close the issue, and dispose of the branch and its worktree. The single-branch version of the act `orchestrate-backlog` performs in bulk.
+- [land](land/SKILL.md) — Land one finished branch onto its base branch (trunk by default, an epic's feature branch on request): rebase onto the base's current tip, re-run the gate, fast-forward the base, close the issue, and dispose of the branch and its worktree. The single-branch version of the act `orchestrate-backlog` performs in bulk.
 - [research-dossier](research-dossier/SKILL.md) — Compile any topic into an evidence-graded dossier (guide, rulebook, sources) filed under one directory of the research repo and summarised in its README.
 
 The two orchestrators are siblings and share their failure-handling design — read both before changing either.
