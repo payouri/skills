@@ -11,6 +11,9 @@ both:
   there is no pool to race: walk the branches one at a time, one sub-agent each, in the order they were
   produced. Skip the mutex — sequence is the lock. Everything else applies unchanged.
 
+Landing one branch by hand is [`land`](../land/SKILL.md) — same sequence, same rules, no fleet
+around it. This file is that act plus what concurrency demands.
+
 Three rules make either path safe. Each is the fix for a specific way landing corrupts trunk.
 
 ## Serialize landing (in-run only)
