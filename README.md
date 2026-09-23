@@ -8,6 +8,7 @@ A collection of agent skills.
 - [orchestrate-backlog](orchestrate-backlog/SKILL.md) — Same fleet machinery aimed at the whole tracker instead of one epic: drains every open `ready-for-agent` issue, 4 tasks in flight at a time, landing each on its own branch without merging, pushing, or closing anything.
 - [adversarial-code-review](adversarial-code-review/SKILL.md) — Red-team a diff one lens at a time (Bugs, Maintainability, Security, Standards, Spec), then refute every finding before it reaches you. Ships its own `rulebooks/`.
 - [land](land/SKILL.md) — Land one finished branch onto its base branch (trunk by default, an epic's feature branch on request): rebase onto the base's current tip, re-run the gate, fast-forward the base, close the issue, and dispose of the branch and its worktree. The single-branch version of the act `orchestrate-backlog` performs in bulk.
+- [reconcile](reconcile/SKILL.md) — Reconcile one GitHub or ClickUp issue against the code and the tracker: a verdict with evidence per claim, then a proposed body rewrite or close (done / superseded / won't do) applied on your go-ahead.
 - [research-dossier](research-dossier/SKILL.md) — Compile any topic into an evidence-graded dossier (guide, rulebook, sources) filed under one directory of the research repo and summarised in its README.
 
 The two orchestrators are siblings and share their failure-handling design — read both before changing either.
@@ -26,4 +27,5 @@ ln -s "$PWD/orchestrate-backlog"        ~/.claude/skills/orchestrate-backlog
 ln -s "$PWD/adversarial-code-review"    ~/.claude/skills/adversarial-code-review
 ln -s "$PWD/research-dossier"           ~/.claude/skills/research-dossier
 ln -s "$PWD/land"                       ~/.claude/skills/land
+ln -s "$PWD/reconcile"                  ~/.claude/skills/reconcile
 ```
