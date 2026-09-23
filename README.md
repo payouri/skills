@@ -11,6 +11,7 @@ A collection of agent skills.
 - [reconcile](reconcile/SKILL.md) — Reconcile one GitHub or ClickUp issue against the code and the tracker: a verdict with evidence per claim, then a proposed body rewrite or close (done / superseded / won't do) applied on your go-ahead.
 - [research-dossier](research-dossier/SKILL.md) — Compile any topic into an evidence-graded dossier (guide, rulebook, sources) filed under one directory of the research repo and summarised in its README.
 - [craft-variants](craft-variants/SKILL.md) — Generate several radically different, high-craft UI directions on one route, switchable live in the browser, then fold the winner up to production quality.
+- [ui-grill](ui-grill/SKILL.md) — Grill the user relentlessly about a frontend/UI need until every design decision is crisp, then produce a confirmed design brief. Self-contained fusion of `grilling`'s interrogation discipline and `impeccable shape`'s UI-discovery structure.
 
 The two orchestrators are siblings and share their failure-handling design — read both before changing either.
 
@@ -30,4 +31,5 @@ ln -s "$PWD/research-dossier"           ~/.claude/skills/research-dossier
 ln -s "$PWD/land"                       ~/.claude/skills/land
 ln -s "$PWD/reconcile"                  ~/.claude/skills/reconcile
 ln -s "$PWD/craft-variants"             ~/.claude/skills/craft-variants
+ln -s "$PWD/ui-grill"                   ~/.claude/skills/ui-grill
 ```
