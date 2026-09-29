@@ -2,8 +2,17 @@
 
 Two scripts, run in that order with act 2 — `adversarial-code-review` — between them:
 
-- **Workflow A — build**: discover → claim → implement → serial integrate, looped until dry.
-- **Workflow B — repair**: triage → fix in worktrees → serial integrate → discrepancy check.
+- **Workflow A — build**: discover → claim → implement (self-reviewed) → serial integrate, looped
+  until dry.
+- **Workflow B — repair**: triage → fix → serial integrate → discrepancy check → the same three for
+  the gaps → epic comment.
+
+Both integrate through the same **serial integration with a resolver**: each unit rebases in its own
+worktree, a conflict goes to an Opus resolver running `resolving-merge-conflicts`, and only an
+unresolvable verdict stalls the unit.
+
+Contents: Shared preamble · Workflow A — build · Act 2 — the review, between the workflows ·
+Workflow B — repair · Resuming after a partial failure · Notes on the design choices.
 
 Both are written against the GitHub-native-sub-issues convention described in
 `docs/agents/issue-tracker.md`; if the target repo's tracker file describes something else (checklist
@@ -25,9 +34,13 @@ below rather than referenced, because a Workflow script must be self-contained.
   "featureBranch": "feature/epic-42",
   "baseBranch": "trunk",
   "baseSha": "9f2c1ab",
+  "maxParallel": 4,
   "retryAfterMs": 60000
 }
 ```
+
+`maxParallel` is the lane count: how many implementers (Workflow A) or fixers (Workflow B) are in
+flight at once, clamped to 1–8, default 4. Lower it when a previous run hit overload.
 
 `repoPath` is **this run's own worktree**, created in step 0, where `featureBranch` is checked out and
 stays checked out — the only place the integrator runs `git merge`, and never the primary clone,
@@ -54,7 +67,7 @@ excluding work the epic never touched. A SHA cannot drift.
 > ```js
 > const cfg = {
 >   epic: 42, repo: 'owner/repo', repoPath: '/abs/path',
->   featureBranch: 'feature/epic-42', baseBranch: 'trunk', baseSha: '9f2c1ab',
+>   featureBranch: 'feature/epic-42', baseBranch: 'trunk', baseSha: '9f2c1ab', maxParallel: 4,
 > }
 > ```
 >
@@ -70,12 +83,13 @@ excluding work the epic never touched. A SHA cannot drift.
 ```js
 export const meta = {
   name: 'orchestrate-implementation-build',
-  description: 'Claim, implement, and land open sub-tasks of an epic in parallel worktrees — no review',
+  description: 'Claim, implement and self-review, and land open sub-tasks of an epic in parallel worktrees',
   phases: [
     { title: 'Discover' },
     { title: 'Claim' },
     { title: 'Implement' },
     { title: 'Integrate' },
+    { title: 'Resolve', model: 'opus' },
   ],
 }
 
@@ -119,33 +133,32 @@ const IMPLEMENT_SCHEMA = {
     branch: { type: 'string' },
     commitSha: { type: 'string' },
     summary: { type: 'string', description: 'what was built and the key decisions — becomes the issue-close comment' },
+    review: { type: 'string', description: 'what /code-review found, what you fixed, and anything you left with why' },
   },
-  required: ['worktreePath', 'branch', 'commitSha', 'summary'],
+  required: ['worktreePath', 'branch', 'commitSha', 'summary', 'review'],
 }
 
-// The integrator handles every branch in one call, so it returns one row per sub-task it was given.
+// One integrator call per unit. "conflict" leaves the rebase IN PROGRESS for the resolver.
 const INTEGRATE_SCHEMA = {
   type: 'object',
   properties: {
-    results: {
-      type: 'array',
-      items: {
-        type: 'object',
-        properties: {
-          number: { type: 'integer' },
-          landed: { type: 'boolean' },
-          commitSha: { type: 'string' },
-          hitl: {
-            type: 'object',
-            properties: { triggered: { type: 'boolean' }, reason: { type: 'string' } },
-            required: ['triggered'],
-          },
-        },
-        required: ['number', 'landed', 'hitl'],
-      },
-    },
+    status: { type: 'string', enum: ['landed', 'conflict', 'targetBroken', 'failed'] },
+    commitSha: { type: 'string' },
+    conflictPaths: { type: 'array', items: { type: 'string' } },
+    reason: { type: 'string' },
   },
-  required: ['results'],
+  required: ['status'],
+}
+
+const RESOLVE_SCHEMA = {
+  type: 'object',
+  properties: {
+    verdict: { type: 'string', enum: ['resolved', 'unresolvable'] },
+    tradeoffs: { type: 'string', description: 'each dropped intent and why, or "none"' },
+    checks: { type: 'string', description: 'the checks that ran green on the resolved tree' },
+    reason: { type: 'string', description: 'when unresolvable: the hunk, and which criterion it met' },
+  },
+  required: ['verdict'],
 }
 
 // `args` can arrive JSON-stringified instead of as an object (observed in practice — `args` is the
@@ -160,7 +173,8 @@ try {
     `orchestrate-implementation got an args string it could not parse: ${String(args).slice(0, 200)}`
   )
 }
-const { epic, repo, repoPath, featureBranch, baseBranch, baseSha, retryAfterMs } = input ?? {}
+const { epic, repo, repoPath, featureBranch, baseBranch, baseSha, maxParallel, retryAfterMs } = input ?? {}
+const LANES = Math.max(1, Math.min(8, maxParallel || 4))
 // The base branch may be called anything, so the protected set is "the usual names, plus whatever
 // this repo actually integrates into". featureBranch must be neither.
 const PROTECTED_BRANCHES = ['trunk', 'main', 'master', baseBranch].filter(Boolean)
@@ -201,9 +215,53 @@ async function tryAgent(prompt, opts, attempts = 3) {
   return null
 }
 
+// Bounded-concurrency pool: LANES lanes pull from one shared index, so at most LANES units are in
+// flight and a lane refills the moment its unit finishes. pipeline() would instead run up to
+// Workflow's own ~16 cap. A throw inside `run` is contained to that item as { error }.
+async function pool(items, limit, run) {
+  const results = new Array(items.length)
+  let next = 0
+  await Promise.all(
+    Array.from({ length: Math.min(limit, items.length) }, async () => {
+      for (let i = next++; i < items.length; i = next++) {
+        try {
+          results[i] = await run(items[i], i)
+        } catch (err) {
+          results[i] = { error: String(err) }
+        }
+      }
+    })
+  )
+  return results
+}
+
+// The resolver: a dedicated Opus agent that runs resolving-merge-conflicts on a rebase the integrator
+// left stopped. `intent` names the replayed side for the skill's tie-breaker.
+const resolvePrompt = ({ worktreePath, branch, intent, conflictPaths }) =>
+  `A rebase of ${branch} onto ${featureBranch} stopped on a conflict in the worktree ${worktreePath}. ` +
+  `Conflicted paths: ${(conflictPaths ?? []).join(', ') || 'see git status'}. Resolve it with the ` +
+  `resolving-merge-conflicts skill — invoke it; if it is not invocable in this session, read its SKILL.md ` +
+  `and follow it exactly. Work ONLY in ${worktreePath}; never touch ${repoPath} or ${featureBranch}.\n\n` +
+  `The stated goal, for the skill's tie-breaker: land ${intent} on top of ${featureBranch} without ` +
+  `undoing anything already landed there. The ${featureBranch} side is work this run already ` +
+  `integrated — its commits reference the issues they close; read those issues as that side's intent. ` +
+  `The replayed side is ${intent}.\n\n` +
+  `The skill assumes the operation must finish. Here escalation exists, so JUDGE each hunk first. The ` +
+  `conflict is UNRESOLVABLE when any hunk meets one of these:\n` +
+  `- the two intents are incompatible and the stated goal cannot break the tie, because either choice ` +
+  `drops behaviour an issue explicitly requires;\n` +
+  `- carrying both intents needs new behaviour, beyond the mechanical glue the skill allows;\n` +
+  `- the repo's checks cannot go green on the resolved tree without inventing behaviour;\n` +
+  `- the hunk is security-sensitive or destructive code, where a wrong resolution would be silent.\n` +
+  `If unresolvable: git -C ${worktreePath} rebase --abort, and return verdict="unresolvable" naming the ` +
+  `hunk and the criterion it met. Otherwise carry the skill through to its end — every hunk resolved, ` +
+  `checks green, GIT_EDITOR=true git rebase --continue, the branch still ONE commit with the trade-off ` +
+  `notes in its message — and return verdict="resolved" with the trade-offs and the checks that ran.`
+
 const landed = []
 const hitl = []
 const failed = []
+const resolved = []
 let round = 0
 const MAX_ROUNDS = 20
 
@@ -241,67 +299,72 @@ while (round < MAX_ROUNDS) {
     break
   }
 
-  // claim → implement only. No review stage: the whole branch is red-teamed once, later, by act 2.
-  const built = await pipeline(
-    discovery.subtasks,
-    (task) =>
-      tryAgent(
-        `Claim GitHub issue #${task.number} in ${repo}: gh issue edit ${task.number} --add-assignee @me. ` +
-          `Then confirm branch "${featureBranch}" actually exists locally (git -C ${repoPath} rev-parse ` +
-          `--verify ${featureBranch}). If it does not exist, set ok=false with a reason and stop there — do ` +
-          `NOT fall back to ${PROTECTED_BRANCHES.join('/')}, or any invented branch name, no matter how ` +
-          `plausible it looks. If it exists, create a git worktree for this sub-task at ${repoPath}/../wt-subtask-${task.number} ` +
-          `on new branch subtask-${task.number} based on ${featureBranch}, set ok=true, and return the ` +
-          `worktree path and branch name.\n\n` +
-          `If that path already exists on disk, a previous run died there. You are authorized to clear it, ` +
-          `but ONLY when both hold: it is NOT registered in "git worktree list", AND it holds nothing but ` +
-          `regenerable build output (node_modules, .vite, dist, target, build caches). Check with ` +
-          `"find <path> -type f | head -50" before you touch it. Anything that could be source or ` +
-          `uncommitted work — any tracked file type, any .git — is an escalation rather than a cleanup: ` +
-          `set ok=false naming what you found, and let a human look. Keep the path derived from the issue ` +
-          `number whatever happens; a second location for one sub-task is how two worktrees end up ` +
-          `half-implementing it.`,
-        { phase: 'Claim', schema: CLAIM_SCHEMA, label: `claim:${task.number}` }
-      ),
-    (claim, task) => {
-      // Null-check every stage: `agent()` returns null on a dead subagent, and `claim.ok` on a null
-      // would be a TypeError. A throw here is contained — pipeline() drops the item to null and skips
-      // its remaining stages — so this degrades one sub-task, not the fleet.
-      if (!claim) {
-        throw new Error(`claim agent for #${task.number} died after retries — nothing claimed, no worktree created`)
+  // claim → implement, LANES at a time. The implementer self-reviews through /implement's own
+  // /code-review; the whole branch is red-teamed once, later, by act 2.
+  log(`Round ${round}: ${discovery.subtasks.length} sub-task(s), ${LANES} lane(s) in flight at a time.`)
+  const built = await pool(discovery.subtasks, LANES, async (task) => {
+    const claim = await tryAgent(
+      `Claim GitHub issue #${task.number} in ${repo}: gh issue edit ${task.number} --add-assignee @me. ` +
+        `Then confirm branch "${featureBranch}" actually exists locally (git -C ${repoPath} rev-parse ` +
+        `--verify ${featureBranch}). If it does not exist, set ok=false with a reason and stop there — do ` +
+        `NOT fall back to ${PROTECTED_BRANCHES.join('/')}, or any invented branch name, no matter how ` +
+        `plausible it looks. If it exists, create a git worktree for this sub-task at ${repoPath}/../wt-subtask-${task.number} ` +
+        `on new branch subtask-${task.number} based on ${featureBranch}, set ok=true, and return the ` +
+        `worktree path and branch name.\n\n` +
+        `If that path already exists on disk, a previous run died there. You are authorized to clear it, ` +
+        `but ONLY when both hold: it is NOT registered in "git worktree list", AND it holds nothing but ` +
+        `regenerable build output (node_modules, .vite, dist, target, build caches). Check with ` +
+        `"find <path> -type f | head -50" before you touch it. Anything that could be source or ` +
+        `uncommitted work — any tracked file type, any .git — is an escalation rather than a cleanup: ` +
+        `set ok=false naming what you found, and let a human look. Keep the path derived from the issue ` +
+        `number whatever happens; a second location for one sub-task is how two worktrees end up ` +
+        `half-implementing it.`,
+      { phase: 'Claim', schema: CLAIM_SCHEMA, label: `claim:${task.number}` }
+    )
+    // Null-check every stage: `agent()` returns null on a dead subagent, and `claim.ok` on a null
+    // would be a TypeError. A throw here is contained — pool() turns it into { error } for this item —
+    // so this degrades one sub-task, not the fleet.
+    if (!claim) {
+      throw new Error(`claim agent for #${task.number} died after retries — nothing claimed, no worktree created`)
+    }
+    if (!claim.ok) {
+      throw new Error(`claim failed for #${task.number}: ${claim.reason ?? 'unknown reason'} — skipping implement`)
+    }
+    const impl = await tryAgent(
+      `In the worktree at ${claim.worktreePath} (branch ${claim.branch}), invoke /implement for ` +
+        `sub-task #${task.number}: ${task.title}\n\n${task.body}\n\n` +
+        `Run /implement end to end, INCLUDING its /code-review step on your diff against ${featureBranch}: ` +
+        `its Spec axis grades you against this sub-issue's acceptance criteria. Fix every finding you can ` +
+        `before you commit, and report any you leave, with why. Do NOT invoke /adversarial-code-review — ` +
+        `the whole feature branch is red-teamed once, later, by a fleet that did not write any of it. ` +
+        `Do NOT merge anything, do NOT touch ${featureBranch}, and do NOT close or comment on the issue — ` +
+        `a serial integrator does all of that after you finish. ` +
+        `When done, squash your work into ONE commit on ${claim.branch} and return its SHA, a short ` +
+        `summary of what you built and the decisions behind it, and what /code-review found.`,
+      {
+        phase: 'Implement',
+        schema: IMPLEMENT_SCHEMA,
+        label: `implement:${task.number}`,
+        model: task.estimatedComplexity === 'simple' ? 'haiku' : 'sonnet',
       }
-      if (!claim.ok) {
-        throw new Error(`claim failed for #${task.number}: ${claim.reason ?? 'unknown reason'} — skipping implement`)
-      }
-      return tryAgent(
-        `In the worktree at ${claim.worktreePath} (branch ${claim.branch}), invoke /implement for ` +
-          `sub-task #${task.number}: ${task.title}\n\n${task.body}\n\n` +
-          `You implement and nothing else. Do NOT invoke /code-review or /adversarial-code-review, and do ` +
-          `NOT review your own diff — the entire feature branch is red-teamed once, later, by a separate ` +
-          `fleet that did not write any of it. Skip /implement's own "now run /code-review" step. ` +
-          `Do NOT merge anything, do NOT touch ${featureBranch}, and do NOT close or comment on the issue — ` +
-          `a serial integrator does all of that after you finish. ` +
-          `When done, squash your work into ONE commit on ${claim.branch} and return its SHA plus a short ` +
-          `summary of what you built and the decisions behind it.`,
-        {
-          phase: 'Implement',
-          schema: IMPLEMENT_SCHEMA,
-          label: `implement:${task.number}`,
-          model: task.estimatedComplexity === 'simple' ? 'haiku' : 'sonnet',
-        }
+    )
+    if (!impl) {
+      throw new Error(
+        `implement agent for #${task.number} died after retries — worktree ${claim.worktreePath} (branch ` +
+          `${claim.branch}) is left in place, possibly dirty, and the issue stays assigned`
       )
     }
-  )
+    return impl
+  })
 
-  // Barrier is REQUIRED here, unlike the pipeline above: integration is serial by design, so the
-  // integrator needs the full set of finished branches before it can order them.
-  // Pair with the UNFILTERED index — `pipeline()` returns one slot per input item, nulling dropped
-  // ones, so filtering before pairing shifts every later result onto the wrong sub-task.
+  // Barrier is REQUIRED here: integration is serial by design, so it needs the full set of finished
+  // branches before it can order them. Pair with the UNFILTERED index — pool() returns one slot per
+  // input item, so filtering before pairing shifts every later result onto the wrong sub-task.
   const ready = []
   built.forEach((impl, i) => {
     const task = discovery.subtasks[i]
-    if (!impl) {
-      failed.push({ number: task.number, title: task.title, reason: 'claim or implement threw / its agent died — see the log' })
+    if (!impl || impl.error) {
+      failed.push({ number: task.number, title: task.title, reason: impl?.error ?? 'claim or implement died — see the log' })
       return
     }
     ready.push({ ...task, ...impl })
@@ -312,69 +375,90 @@ while (round < MAX_ROUNDS) {
     continue
   }
 
+  // Serial integration, one agent per sub-task. The rebase runs in the sub-task's OWN worktree, so a
+  // conflict stops there and the run's worktree never holds a half-finished rebase. Nothing in this
+  // loop may dereference an unchecked value: it runs outside pool()'s containment, so a TypeError
+  // aborts the whole run — including work already merged.
   phase('Integrate')
-  const integration = await tryAgent(
-    `You are the sole integrator for this round. Work in this run's own worktree ${repoPath}, where ` +
-      `${featureBranch} is checked out. Handle the sub-task branches below ONE AT A TIME, in the order ` +
-      `listed — never in parallel, never in a worktree.\n\n` +
-      ready
-        .map((r) => `- #${r.number} "${r.title}" · branch ${r.branch} · commit ${r.commitSha} · worktree ${r.worktreePath}\n  summary: ${r.summary}`)
-        .join('\n') +
-      `\n\nFor each, in order:\n` +
-      `1. Re-verify the merge target TWICE. First that it exists: git -C ${repoPath} rev-parse --verify ` +
-      `${featureBranch}. Then — the one that matters — that it is the branch actually CHECKED OUT there: ` +
-      `git -C ${repoPath} rev-parse --abbrev-ref HEAD must print exactly "${featureBranch}". Existence is ` +
-      `not enough: "git merge" lands on whatever HEAD points at, so a branch that exists but is checked out ` +
-      `nowhere means your merge silently lands this work on a DIFFERENT branch. The ONLY ` +
-      `valid target is the exact branch "${featureBranch}" — it is never ${PROTECTED_BRANCHES.join('/')} ` +
-      `and you must never substitute one of those or invent a different name, even as a fallback, and you ` +
-      `must never run "git checkout" to make HEAD match. If it is missing, or HEAD is anything else, ` +
-      `STOP the whole round and report hitl.triggered=true on every remaining sub-task.\n` +
-      `2. Rebase the sub-task branch onto ${featureBranch}, squashed to one tidy commit.\n` +
-      `3. If the rebase conflicts AT ALL: git rebase --abort, leave the branch and worktree in place, ` +
-      `leave the issue OPEN and assigned, set landed=false and hitl.triggered=true with the conflicting ` +
-      `paths as the reason, and move on to the next sub-task. Do NOT resolve the conflict — a guessed ` +
-      `resolution corrupts the branch silently. Do NOT skip ahead to a later branch to "unblock" it. ` +
-      `Before moving on, comment on the issue saying it did not land, naming the branch and worktree its ` +
-      `work is sitting in and the conflicting paths — an issue left silently open and assigned reads as ` +
-      `in-progress rather than stalled, and a later round will skip it on the assignee without anyone ` +
-      `knowing why.\n` +
-      `4. On a clean rebase: git -C ${repoPath} merge --ff-only <branch>. Then comment on issue ` +
-      `#<number> with the commit link and the summary above, close it, and remove the worktree ` +
-      `(git worktree remove <path> --force). Set landed=true with the resulting SHA.\n\n` +
-      `Never push and never open a PR. Return one row per sub-task listed above, in the same order.`,
-    { phase: 'Integrate', schema: INTEGRATE_SCHEMA, label: `integrate:round-${round}`, model: 'sonnet' }
-  )
+  const integratePrompt = (r) =>
+    `You integrate ONE sub-task branch onto ${featureBranch}. The run's worktree is ${repoPath}, where ` +
+    `${featureBranch} is checked out; the sub-task's worktree is ${r.worktreePath}, branch ${r.branch}.\n\n` +
+    `1. Re-verify the merge target TWICE. First that it exists: git -C ${repoPath} rev-parse --verify ` +
+    `${featureBranch}. Then — the one that matters — that it is the branch actually CHECKED OUT there: ` +
+    `git -C ${repoPath} rev-parse --abbrev-ref HEAD must print exactly "${featureBranch}". Existence is ` +
+    `not enough: "git merge" lands on whatever HEAD points at, so a branch that exists but is checked out ` +
+    `nowhere means your merge silently lands this work on a DIFFERENT branch. The ONLY ` +
+    `valid target is the exact branch "${featureBranch}" — it is never ${PROTECTED_BRANCHES.join('/')} ` +
+    `and you must never substitute one of those or invent a different name, even as a fallback, and you ` +
+    `must never run "git checkout" to make HEAD match. If it is missing, or HEAD is anything else, ` +
+    `return status="targetBroken" and touch nothing.\n` +
+    `2. In the sub-task's worktree: git -C ${r.worktreePath} rebase ${featureBranch}. The branch holds ` +
+    `one squashed commit; keep it one. A no-op rebase is fine — the branch already sits on the tip.\n` +
+    `3. On ANY conflict: STOP with the rebase left in progress — neither resolve it nor abort it. Return ` +
+    `status="conflict" with the conflicted paths. A dedicated resolver takes it from there.\n` +
+    `4. On a clean rebase: git -C ${repoPath} merge --ff-only ${r.branch}. Then comment on issue ` +
+    `#${r.number} with the commit link and the summary below, close it, and remove the worktree ` +
+    `(git worktree remove ${r.worktreePath} --force). Return status="landed" with the resulting SHA.\n\n` +
+    `Never push and never open a PR.\n\nsummary: ${r.summary}\n/code-review: ${r.review}`
+  const stall = (r, reason) =>
+    tryAgent(
+      `Sub-task #${r.number} in ${repo} did not land on ${featureBranch}: ${reason}\n\n` +
+        `If git -C ${r.worktreePath} status shows a rebase in progress, run git -C ${r.worktreePath} rebase ` +
+        `--abort first. Then comment on issue #${r.number} saying it did not land, naming the branch ` +
+        `${r.branch}, the worktree ${r.worktreePath} its work is sitting in, and the reason above. Leave the ` +
+        `issue OPEN and assigned — the comment is what tells a later reader it is stalled, not in progress.`,
+      { phase: 'Integrate', label: `stall:${r.number}`, model: 'haiku' }
+    )
 
-  // Nothing out here may dereference an unchecked value: this runs outside `pipeline()`'s per-item
-  // error containment, so a TypeError aborts the whole run — including work already merged.
-  const rows = integration?.results ?? []
-  ready.forEach((r) => {
-    const row = rows.find((x) => x?.number === r.number)
-    if (!row) {
-      failed.push({
-        number: r.number,
-        title: r.title,
-        reason: `integrator returned no row for #${r.number} — its commit ${r.commitSha} is safe on branch ${r.branch}; land it by hand`,
-      })
-      return
+  for (const [i, r] of ready.entries()) {
+    const first = await tryAgent(integratePrompt(r), {
+      phase: 'Integrate', schema: INTEGRATE_SCHEMA, label: `integrate:${r.number}`, model: 'sonnet',
+    })
+    let outcome = first
+    let resolution = null
+    if (first?.status === 'conflict') {
+      resolution = await tryAgent(
+        resolvePrompt({ ...r, intent: `sub-task #${r.number} "${r.title}"`, conflictPaths: first.conflictPaths }),
+        { phase: 'Resolve', schema: RESOLVE_SCHEMA, label: `resolve:${r.number}`, model: 'opus', effort: 'medium' }
+      )
+      outcome =
+        resolution?.verdict === 'resolved'
+          ? await tryAgent(integratePrompt(r), {
+              phase: 'Integrate', schema: INTEGRATE_SCHEMA, label: `integrate:${r.number}:resolved`, model: 'sonnet',
+            })
+          : { status: 'unresolvable', reason: resolution?.reason ?? 'the resolver agent died before a verdict' }
     }
-    if (row.landed) {
+
+    if (outcome?.status === 'landed') {
       landed.push({
         number: r.number,
         title: r.title,
         summary: r.summary,
-        commitSha: row.commitSha,
+        commitSha: outcome.commitSha,
         model: r.estimatedComplexity === 'simple' ? 'haiku' : 'sonnet',
       })
+      if (resolution) resolved.push({ number: r.number, title: r.title, tradeoffs: resolution.tradeoffs ?? 'none' })
+      continue
     }
-    if (row.hitl?.triggered) hitl.push({ number: r.number, title: r.title, reason: row.hitl.reason })
-  })
+    if (outcome?.status === 'targetBroken') {
+      // The merge target itself is wrong: stop the round, and name every sub-task it strands.
+      for (const s of ready.slice(i)) {
+        hitl.push({ number: s.number, title: s.title, reason: `${featureBranch} missing or not checked out at ${repoPath} — nothing merged` })
+      }
+      break
+    }
+    const reason =
+      outcome?.status === 'unresolvable'
+        ? `conflict judged unresolvable — ${outcome.reason}`
+        : `integration ${outcome ? `failed: ${outcome.reason ?? 'no reason given'}` : 'agent died'} — commit ${r.commitSha} is safe on branch ${r.branch}`
+    await stall(r, reason)
+    hitl.push({ number: r.number, title: r.title, reason })
+  }
 }
 
 if (round === MAX_ROUNDS) log(`Hit the ${MAX_ROUNDS}-round safety cap — some sub-tasks may remain undiscovered.`)
 
-return { landed, hitl, failed, roundsUsed: round }
+return { landed, hitl, failed, resolved, roundsUsed: round }
 ```
 
 ---
@@ -388,36 +472,26 @@ the sibling skill's `SKILL.md` and running its §1–§4 yourself, with:
   where `featureBranch` is checked out. Its §1 check is `git rev-parse <baseSha>` and
   `git diff <baseSha>...HEAD --stat`;
 - **all five lenses** passed explicitly, so its lens-selection `AskUserQuestion` doesn't fire;
-- a **composite spec** as the Spec lens's rulebook — the epic *and* every landed sub-issue's ACs.
+- the **epic** as the Spec lens's rulebook, in place of the composite spec its §3 would assemble.
 
-The Spec rulebook string, assembled by the orchestrator from freshly-fetched issue bodies:
+The Spec rulebook string, from the epic's body fetched fresh from the tracker:
 
 ```
-The spec for this branch is composite. The epic states the goal; each sub-issue below carries the
-acceptance criteria its implementer actually worked from, and a requirement is often written down
-ONLY at sub-issue level. Attack the gap between the union of these and the diff — a sub-issue AC that
-no code satisfies is a Spec defect even when the epic's own criteria all appear met.
+The spec for this branch is epic #<epic>. Each sub-issue's own acceptance criteria were already
+checked against its diff by that implementer's /code-review, so attack the gap between the EPIC's
+criteria and the diff — an epic AC that no code satisfies is a Spec defect even when every
+sub-issue closed.
 
 ## Epic #<epic>: <title>
 <body and acceptance criteria>
 
-## Sub-issue #<n>: <title>   [landed as <sha>]
-<body and acceptance criteria>
-… one block per LANDED sub-issue …
-
-Sub-issues #<a>, #<b> did NOT land and are tracked separately as escalations. Ignore their acceptance
-criteria entirely — do not report them as gaps.
+Sub-issues #<a>, #<b> did NOT land and are tracked separately as escalations. An epic criterion
+unmet only because one of them stalled is not a Spec defect — do not report it.
 ```
 
-Two rules about assembling it:
-
-- **Fetch each sub-issue body from the tracker; never substitute the implementer's `summary`.** Act 1
-  returns one per sub-task, but it is the author's account of its own work. Grading the code against
-  it asks the author to set its own exam, and it agrees with the code by construction — precisely
-  where it diverges from the issue is the finding you wanted.
-- **Include landed sub-issues only, and name the rest.** A sub-task that escalated has unmet ACs by
-  design; re-reporting those as Spec defects buries the real gaps under noise the merger already knows
-  about from the epic comment.
+Fetch the epic from the tracker; never substitute act 1's `summary` or `review` fields. They are
+the authors' account of their own work, agree with the code by construction, and are exactly what
+the lens exists to check.
 
 Keep its full output. Workflow B consumes the `CONFIRMED`/`PLAUSIBLE` findings; the `REFUTED` and
 `UNJUDGED` ones go straight to the final report.
@@ -462,12 +536,16 @@ fragment. Pass `{}` if act 1 was skipped.
 ```js
 export const meta = {
   name: 'orchestrate-implementation-repair',
-  description: 'Fix every non-refuted review finding at a fix-complexity-tiered model, land them, then check the epic spec',
+  description: 'Fix every non-refuted review finding, check the branch against the epic, fix the gaps, then report to the epic',
   phases: [
     { title: 'Triage' },
     { title: 'Fix' },
     { title: 'Integrate fixes' },
+    { title: 'Resolve', model: 'opus' },
     { title: 'Discrepancy check' },
+    { title: 'Triage gaps' },
+    { title: 'Fix gaps' },
+    { title: 'Integrate gap fixes' },
     { title: 'Report to epic' },
   ],
 }
@@ -497,7 +575,7 @@ const FIX_SCHEMA = {
     branch: { type: 'string' },
     worktreePath: { type: 'string' },
     commitSha: { type: 'string' },
-    fixed: { type: 'array', items: { type: 'string' }, description: 'finding ids actually fixed' },
+    fixed: { type: 'array', items: { type: 'string' }, description: 'item ids actually fixed' },
     skipped: {
       type: 'array',
       items: {
@@ -515,29 +593,51 @@ const FIX_SCHEMA = {
   required: ['branch', 'fixed', 'skipped', 'hitl'],
 }
 
+// One integrator call per fix branch. "conflict" leaves the rebase IN PROGRESS for the resolver.
 const INTEGRATE_SCHEMA = {
   type: 'object',
   properties: {
-    results: {
+    status: { type: 'string', enum: ['landed', 'empty', 'conflict', 'targetBroken', 'failed'] },
+    commitSha: { type: 'string' },
+    conflictPaths: { type: 'array', items: { type: 'string' } },
+    reason: { type: 'string' },
+  },
+  required: ['status'],
+}
+
+const RESOLVE_SCHEMA = {
+  type: 'object',
+  properties: {
+    verdict: { type: 'string', enum: ['resolved', 'unresolvable'] },
+    tradeoffs: { type: 'string', description: 'each dropped intent and why, or "none"' },
+    checks: { type: 'string', description: 'the checks that ran green on the resolved tree' },
+    reason: { type: 'string', description: 'when unresolvable: the hunk, and which criterion it met' },
+  },
+  required: ['verdict'],
+}
+
+const DISCREPANCY_SCHEMA = {
+  type: 'object',
+  properties: {
+    summary: { type: 'string', description: 'one paragraph: does what landed deliver the epic?' },
+    items: {
       type: 'array',
       items: {
         type: 'object',
         properties: {
-          key: { type: 'string' },
-          landed: { type: 'boolean' },
-          commitSha: { type: 'string' },
-          reason: { type: 'string', description: 'why it did not land, when landed=false without a HITL' },
-          hitl: {
-            type: 'object',
-            properties: { triggered: { type: 'boolean' }, reason: { type: 'string' } },
-            required: ['triggered'],
-          },
+          id: { type: 'string', description: 'short kebab-case slug, unique in this list' },
+          kind: { type: 'string', enum: ['undelivered', 'unasked', 'intent-missed'] },
+          scope: { type: 'string', enum: ['gap', 'new-work'] },
+          claim: { type: 'string', description: 'the epic says X; the branch does Y' },
+          location: { type: 'string', description: 'path:line where the fix belongs, or "n/a"' },
+          fix: { type: 'string', description: 'for a gap: the smallest change that closes it' },
+          reason: { type: 'string', description: 'why this scope' },
         },
-        required: ['key', 'landed', 'hitl'],
+        required: ['id', 'kind', 'scope', 'claim', 'location'],
       },
     },
   },
-  required: ['results'],
+  required: ['summary', 'items'],
 }
 
 let input
@@ -546,7 +646,8 @@ try {
 } catch {
   throw new Error(`orchestrate-implementation repair got an args string it could not parse: ${String(args).slice(0, 200)}`)
 }
-const { epic, repo, repoPath, featureBranch, baseBranch, baseSha, findings, build, retryAfterMs } = input ?? {}
+const { epic, repo, repoPath, featureBranch, baseBranch, baseSha, findings, build, maxParallel, retryAfterMs } = input ?? {}
+const LANES = Math.max(1, Math.min(8, maxParallel || 4))
 const PROTECTED_BRANCHES = ['trunk', 'main', 'master', baseBranch].filter(Boolean)
 if (!epic || !repo || !repoPath || !featureBranch || !baseSha || !Array.isArray(findings)) {
   throw new Error(
@@ -572,6 +673,46 @@ async function tryAgent(prompt, opts, attempts = 3) {
   return null
 }
 
+// Bounded-concurrency pool — see Workflow A. At most LANES fixers are in flight at once.
+async function pool(items, limit, run) {
+  const results = new Array(items.length)
+  let next = 0
+  await Promise.all(
+    Array.from({ length: Math.min(limit, items.length) }, async () => {
+      for (let i = next++; i < items.length; i = next++) {
+        try {
+          results[i] = await run(items[i], i)
+        } catch (err) {
+          results[i] = { error: String(err) }
+        }
+      }
+    })
+  )
+  return results
+}
+
+// The resolver — identical to Workflow A's.
+const resolvePrompt = ({ worktreePath, branch, intent, conflictPaths }) =>
+  `A rebase of ${branch} onto ${featureBranch} stopped on a conflict in the worktree ${worktreePath}. ` +
+  `Conflicted paths: ${(conflictPaths ?? []).join(', ') || 'see git status'}. Resolve it with the ` +
+  `resolving-merge-conflicts skill — invoke it; if it is not invocable in this session, read its SKILL.md ` +
+  `and follow it exactly. Work ONLY in ${worktreePath}; never touch ${repoPath} or ${featureBranch}.\n\n` +
+  `The stated goal, for the skill's tie-breaker: land ${intent} on top of ${featureBranch} without ` +
+  `undoing anything already landed there. The ${featureBranch} side is work this run already ` +
+  `integrated — its commits reference the issues they close; read those issues as that side's intent. ` +
+  `The replayed side is ${intent}.\n\n` +
+  `The skill assumes the operation must finish. Here escalation exists, so JUDGE each hunk first. The ` +
+  `conflict is UNRESOLVABLE when any hunk meets one of these:\n` +
+  `- the two intents are incompatible and the stated goal cannot break the tie, because either choice ` +
+  `drops behaviour an issue explicitly requires;\n` +
+  `- carrying both intents needs new behaviour, beyond the mechanical glue the skill allows;\n` +
+  `- the repo's checks cannot go green on the resolved tree without inventing behaviour;\n` +
+  `- the hunk is security-sensitive or destructive code, where a wrong resolution would be silent.\n` +
+  `If unresolvable: git -C ${worktreePath} rebase --abort, and return verdict="unresolvable" naming the ` +
+  `hunk and the criterion it met. Otherwise carry the skill through to its end — every hunk resolved, ` +
+  `checks green, GIT_EDITOR=true git rebase --continue, the branch still ONE commit with the trade-off ` +
+  `notes in its message — and return verdict="resolved" with the trade-offs and the checks that ran.`
+
 // Only CONFIRMED and PLAUSIBLE are repaired. REFUTED is dead. UNJUDGED means the refuter died before
 // verdicting it — nothing has vetted the claim, so it is reported to the human, never handed to a
 // fixer who would take it on faith.
@@ -579,151 +720,171 @@ const repairable = findings.filter((f) => f?.verdict === 'CONFIRMED' || f?.verdi
 const unjudged = findings.filter((f) => f?.verdict === 'UNJUDGED')
 if (unjudged.length) log(`${unjudged.length} UNJUDGED finding(s) reported, not fixed — their refuter never verdicted them.`)
 
-// Group by file. Two fixers editing the same file in different worktrees produce two commits that
-// conflict at integration time, so the file is the unit of concurrency, not the finding.
-const byFile = new Map()
-for (const f of repairable) {
-  const file = String(f.location ?? 'unknown').split(':')[0]
-  if (!byFile.has(file)) byFile.set(file, [])
-  byFile.get(file).push(f)
-}
-const groups = [...byFile.entries()].map(([file, items], i) => ({
-  key: `g${i}`,
-  file,
-  slug: `fix-${i}-${file.replace(/[^a-zA-Z0-9]+/g, '-').slice(-40).replace(/^-+/, '')}`,
-  findings: items,
-}))
-
-if (!groups.length) {
-  log('No CONFIRMED or PLAUSIBLE findings — skipping straight to the discrepancy check.')
-}
-
-const renderFindings = (items) =>
+const renderItems = (items) =>
   items
     .map(
       (f) =>
         `- id: ${f.id} · lens: ${f.lens} · verdict: ${f.verdict} · severity: ${f.severity}\n` +
         `  claim: ${f.claim}\n  at: ${f.location}\n  fails when: ${f.failureScenario}\n` +
-        `  suggested fix: ${f.fix}\n  refuter said: ${f.verdictReason ?? ''}`
+        `  suggested fix: ${f.fix}\n  reviewer said: ${f.verdictReason ?? ''}`
     )
     .join('\n')
 
-let triage = { groups: [] }
-if (groups.length) {
-  phase('Triage')
-  triage =
-    (await tryAgent(
-      `Assign a model tier to each group of review findings below, by how hard the FIX is — not by how ` +
-        `severe the defect is. A blocker fixed by flipping one comparison is "trivial". A minor smell whose ` +
-        `fix reshapes an interface, touches concurrency or unsafe code, or requires judgement about intent is ` +
-        `"intricate". Everything else is "moderate". Read the cited code in ${repoPath} (branch ` +
-        `${featureBranch}) before deciding — a suggested fix that looks small in prose is often not.\n\n` +
-        groups.map((g) => `## group ${g.key} — file ${g.file}\n${renderFindings(g.findings)}`).join('\n\n') +
-        `\n\nReturn one row per group key above, inventing no keys.`,
-      { phase: 'Triage', schema: TRIAGE_SCHEMA, label: 'triage-fix-complexity', model: 'sonnet' }
-    )) ?? { groups: [] }
-}
-
-// A dead triage agent must not silently downgrade every fix to the cheapest model. Default to the
-// most capable tier instead: over-spending on a fix is recoverable, a botched fix is not.
 const TIER_MODEL = { trivial: 'haiku', moderate: 'sonnet', intricate: 'opus' }
-const tierFor = (key) => {
-  const row = (triage?.groups ?? []).find((g) => g?.key === key)
-  return TIER_MODEL[row?.tier] ?? 'opus'
-}
 
-const fixes = groups.length
-  ? await pipeline(groups, (g) =>
-      tryAgent(
-        `Fix the review findings below. They were raised by a red-team fleet that attacked ` +
-          `${featureBranch} and then tried to refute its own claims; everything here survived refutation. ` +
-          `You did not write this code and you did not raise these findings.\n\n` +
-          `Create a worktree at ${repoPath}/../wt-${g.slug} on new branch ${g.slug} based on ` +
-          `${featureBranch}, and work only there. Do NOT touch ${featureBranch} itself and do NOT merge ` +
-          `anything — a serial integrator lands your branch afterwards. If that worktree path already ` +
-          `exists on disk, a previous run died there: you may clear it ONLY when it is absent from ` +
-          `"git worktree list" AND holds nothing but regenerable build output (node_modules, .vite, dist, ` +
-          `target). Check with "find <path> -type f | head -50" first; anything that could be source or ` +
-          `uncommitted work is an escalation — set hitl.triggered=true naming what you found. Keep the ` +
-          `path as given rather than relocating around the collision.\n\n` +
-          `Findings, all in ${g.file}:\n${renderFindings(g.findings)}\n\n` +
-          `For each: reproduce the failure from the code before changing anything. Make the smallest change ` +
-          `that removes the defect and add or extend a test that would have caught it, unless the repo has no ` +
-          `test for that area at all. A PLAUSIBLE finding turns on context the refuter could not settle — if ` +
-          `reading the code shows it is not in fact a defect, skip it with a reason rather than changing ` +
-          `working code. If a fix needs an irreversible or high-blast-radius action, or would require ` +
-          `redesigning something the epic did not ask you to redesign, skip it and set hitl.triggered=true.\n\n` +
-          `When done, squash to ONE commit on ${g.slug}, run whatever test/lint command the repo documents, ` +
-          `and return the SHA, the ids you fixed, and the ids you skipped with reasons.`,
-        { phase: 'Fix', schema: FIX_SCHEMA, label: `fix:${g.slug}`, model: tierFor(g.key) }
-      )
-    )
-  : []
+// One repair round: group by file → triage fix complexity → fix across LANES → integrate serially,
+// with the resolver on every conflict. Run twice: on the review's findings, then on the epic's gaps.
+async function repairRound(items, cfg) {
+  const out = { fixed: [], skipped: [], hitl: [], failed: [], resolved: [] }
 
-const fixed = []
-const skipped = []
-const hitl = []
-const failedFixes = []
-const ready = []
-
-// Unfiltered index again: pipeline() returns one slot per group, nulling the dropped ones.
-fixes.forEach((r, i) => {
-  const g = groups[i]
-  if (!r) {
-    failedFixes.push({ key: g.key, file: g.file, ids: g.findings.map((f) => f.id), reason: 'fix agent died after retries' })
-    return
+  // Group by file. Two fixers editing the same file in different worktrees produce two commits that
+  // conflict at integration time, so the file is the unit of concurrency, not the item.
+  const byFile = new Map()
+  for (const f of items) {
+    const file = String(f.location ?? 'unknown').split(':')[0]
+    if (!byFile.has(file)) byFile.set(file, [])
+    byFile.get(file).push(f)
   }
-  ready.push({ ...g, ...r, model: tierFor(g.key) })
-  ;(r.skipped ?? []).forEach((s) => skipped.push({ ...s, file: g.file }))
-  if (r.hitl?.triggered) hitl.push({ key: g.key, file: g.file, reason: r.hitl.reason })
-})
+  const groups = [...byFile.entries()].map(([file, list], i) => ({
+    key: `${cfg.tag}${i}`,
+    file,
+    slug: `${cfg.tag}-${i}-${file.replace(/[^a-zA-Z0-9]+/g, '-').slice(-40).replace(/^-+/, '')}`,
+    items: list,
+  }))
+  if (!groups.length) return out
 
-if (ready.length) {
-  phase('Integrate fixes')
-  const integration = await tryAgent(
-    `You are the sole integrator for the fix branches below. Work in this run's own worktree ${repoPath}, ` +
-      `where ${featureBranch} is checked out. Handle them ONE AT A TIME, in the order listed.\n\n` +
-      ready.map((r) => `- ${r.key} · branch ${r.branch} · commit ${r.commitSha} · file ${r.file} · fixed ${r.fixed.join(', ') || 'nothing'}`).join('\n') +
-      `\n\nFor each, in order:\n` +
-      `1. Re-verify the target TWICE: git -C ${repoPath} rev-parse --verify ${featureBranch} for existence, ` +
-      `then git -C ${repoPath} rev-parse --abbrev-ref HEAD, which must print exactly "${featureBranch}". ` +
-      `"git merge" lands on HEAD, so a branch that exists but is checked out nowhere means your merge ` +
-      `silently lands on a DIFFERENT branch. The ONLY valid ` +
-      `target is that exact branch — never ${PROTECTED_BRANCHES.join('/')}, never an invented fallback, and ` +
-      `never a "git checkout" to make HEAD match. If it is missing, or HEAD is anything else, ` +
-      `STOP and report hitl.triggered=true for every remaining branch.\n` +
-      `2. Skip any branch whose fixed list is empty and whose commit is unchanged from ${featureBranch} — ` +
-      `report landed=false with that as the reason, not as a HITL.\n` +
-      `3. Rebase the fix branch onto ${featureBranch}, squashed to one commit. On ANY conflict: ` +
-      `git rebase --abort, leave the branch and worktree in place, set landed=false and ` +
-      `hitl.triggered=true with the conflicting paths, move on. Never resolve a conflict yourself.\n` +
-      `4. On a clean rebase: git -C ${repoPath} merge --ff-only <branch>, then remove the worktree ` +
-      `(git worktree remove <path> --force).\n\n` +
-      `Never push and never open a PR. Return one row per branch listed above.`,
-    { phase: 'Integrate fixes', schema: INTEGRATE_SCHEMA, label: 'integrate:fixes', model: 'sonnet' }
+  phase(cfg.phases.triage)
+  const triage =
+    (await tryAgent(
+      `Assign a model tier to each group of items below, by how hard the FIX is — not by how severe the ` +
+        `defect is. A blocker fixed by flipping one comparison is "trivial". A minor smell whose fix ` +
+        `reshapes an interface, touches concurrency or unsafe code, or requires judgement about intent is ` +
+        `"intricate". A fix spanning a few functions within the existing design — a missing guard, a ` +
+        `new test, a call site updated to match — is "moderate". A fix that fits none of these is ` +
+        `"intricate". Read the cited code in ${repoPath} (branch ` +
+        `${featureBranch}) before deciding — a suggested fix that looks small in prose is often not.\n\n` +
+        groups.map((g) => `## group ${g.key} — file ${g.file}\n${renderItems(g.items)}`).join('\n\n') +
+        `\n\nReturn one row per group key above, inventing no keys.`,
+      { phase: cfg.phases.triage, schema: TRIAGE_SCHEMA, label: `triage:${cfg.tag}`, model: 'sonnet' }
+    )) ?? { groups: [] }
+  // A dead triage agent must not silently downgrade every fix to the cheapest model. Default to the
+  // most capable tier instead: over-spending on a fix is recoverable, a botched fix is not.
+  const tierFor = (key) => TIER_MODEL[(triage.groups ?? []).find((g) => g?.key === key)?.tier] ?? 'opus'
+
+  const fixes = await pool(groups, LANES, (g) =>
+    tryAgent(
+      `${cfg.intro}\n\n` +
+        `Create a worktree at ${repoPath}/../wt-${g.slug} on new branch ${g.slug} based on ` +
+        `${featureBranch}, and work only there. Do NOT touch ${featureBranch} itself and do NOT merge ` +
+        `anything — a serial integrator lands your branch afterwards. If that worktree path already ` +
+        `exists on disk, a previous run died there: you may clear it ONLY when it is absent from ` +
+        `"git worktree list" AND holds nothing but regenerable build output (node_modules, .vite, dist, ` +
+        `target). Check with "find <path> -type f | head -50" first; anything that could be source or ` +
+        `uncommitted work is an escalation — set hitl.triggered=true naming what you found. Keep the ` +
+        `path as given rather than relocating around the collision.\n\n` +
+        `Items, all in ${g.file}:\n${renderItems(g.items)}\n\n` +
+        `${cfg.method} If a fix needs an irreversible or high-blast-radius action, or would require ` +
+        `redesigning something the epic did not ask you to redesign, skip it and set hitl.triggered=true.\n\n` +
+        `When done, squash to ONE commit on ${g.slug}, run whatever test/lint command the repo documents, ` +
+        `and return the SHA, the ids you fixed, and the ids you skipped with reasons.`,
+      { phase: cfg.phases.fix, schema: FIX_SCHEMA, label: `fix:${g.slug}`, model: tierFor(g.key) }
+    )
   )
 
-  const rows = integration?.results ?? []
-  ready.forEach((r) => {
-    const row = rows.find((x) => x?.key === r.key)
-    if (!row) {
-      failedFixes.push({
-        key: r.key,
-        file: r.file,
-        ids: r.fixed,
-        reason: `integrator returned no row — the fix commit ${r.commitSha} is safe on branch ${r.branch}; land it by hand`,
-      })
+  // Unfiltered index again: pool() returns one slot per group.
+  const ready = []
+  fixes.forEach((r, i) => {
+    const g = groups[i]
+    if (!r || r.error) {
+      out.failed.push({ key: g.key, file: g.file, ids: g.items.map((f) => f.id), reason: r?.error ?? 'fix agent died after retries' })
       return
     }
-    if (row.landed) {
-      fixed.push({ key: r.key, file: r.file, ids: r.fixed, commitSha: row.commitSha, model: r.model })
-    } else if (!row.hitl?.triggered) {
-      // landed=false with no HITL is the benign case — the fixer changed nothing worth landing.
-      failedFixes.push({ key: r.key, file: r.file, ids: r.fixed, reason: row.reason ?? 'not landed, no reason given' })
-    }
-    if (row.hitl?.triggered) hitl.push({ key: r.key, file: r.file, reason: row.hitl.reason })
+    ready.push({ ...g, ...r, model: tierFor(g.key) })
+    ;(r.skipped ?? []).forEach((s) => out.skipped.push({ ...s, file: g.file }))
+    if (r.hitl?.triggered) out.hitl.push({ key: g.key, file: g.file, reason: r.hitl.reason })
   })
+
+  phase(cfg.phases.integrate)
+  const integratePrompt = (r) =>
+    `You integrate ONE fix branch onto ${featureBranch}. The run's worktree is ${repoPath}, where ` +
+    `${featureBranch} is checked out; the fix's worktree is ${r.worktreePath}, branch ${r.branch}, which ` +
+    `claims to fix: ${(r.fixed ?? []).join(', ') || 'nothing'}.\n\n` +
+    `1. Re-verify the target TWICE: git -C ${repoPath} rev-parse --verify ${featureBranch} for existence, ` +
+    `then git -C ${repoPath} rev-parse --abbrev-ref HEAD, which must print exactly "${featureBranch}". ` +
+    `"git merge" lands on HEAD, so a branch that exists but is checked out nowhere means your merge ` +
+    `silently lands on a DIFFERENT branch. The ONLY valid ` +
+    `target is that exact branch — never ${PROTECTED_BRANCHES.join('/')}, never an invented fallback, and ` +
+    `never a "git checkout" to make HEAD match. If it is missing, or HEAD is anything else, return ` +
+    `status="targetBroken" and touch nothing.\n` +
+    `2. If the fixed list is empty and the branch's commit is unchanged from ${featureBranch}: remove the ` +
+    `worktree (git worktree remove ${r.worktreePath} --force) and return status="empty".\n` +
+    `3. In the fix's worktree: git -C ${r.worktreePath} rebase ${featureBranch}, keeping one commit. On ANY ` +
+    `conflict: STOP with the rebase left in progress — neither resolve it nor abort it — and return ` +
+    `status="conflict" with the conflicted paths. A dedicated resolver takes it from there.\n` +
+    `4. On a clean rebase: git -C ${repoPath} merge --ff-only ${r.branch}, then remove the worktree ` +
+    `(git worktree remove ${r.worktreePath} --force), and return status="landed" with the resulting SHA.\n\n` +
+    `Never push and never open a PR.`
+  const opts = (r, suffix = '') => ({
+    phase: cfg.phases.integrate, schema: INTEGRATE_SCHEMA, label: `integrate:${r.slug}${suffix}`, model: 'sonnet',
+  })
+
+  for (const [i, r] of ready.entries()) {
+    const first = await tryAgent(integratePrompt(r), opts(r))
+    let outcome = first
+    let resolution = null
+    if (first?.status === 'conflict') {
+      resolution = await tryAgent(
+        resolvePrompt({ ...r, intent: `the fix for ${(r.fixed ?? []).join(', ')} in ${r.file}`, conflictPaths: first.conflictPaths }),
+        { phase: 'Resolve', schema: RESOLVE_SCHEMA, label: `resolve:${r.slug}`, model: 'opus', effort: 'medium' }
+      )
+      outcome =
+        resolution?.verdict === 'resolved'
+          ? await tryAgent(integratePrompt(r), opts(r, ':resolved'))
+          : { status: 'unresolvable', reason: resolution?.reason ?? 'the resolver agent died before a verdict' }
+    }
+
+    if (outcome?.status === 'landed') {
+      out.fixed.push({ key: r.key, file: r.file, ids: r.fixed, commitSha: outcome.commitSha, model: r.model })
+      if (resolution) out.resolved.push({ file: r.file, ids: r.fixed, tradeoffs: resolution.tradeoffs ?? 'none' })
+      continue
+    }
+    if (outcome?.status === 'empty') continue // the fixer changed nothing worth landing; its skips are recorded
+    if (outcome?.status === 'targetBroken') {
+      for (const s of ready.slice(i)) {
+        out.hitl.push({ key: s.key, file: s.file, reason: `${featureBranch} missing or not checked out at ${repoPath} — nothing merged` })
+      }
+      break
+    }
+    if (outcome?.status === 'unresolvable') {
+      out.hitl.push({ key: r.key, file: r.file, reason: `conflict judged unresolvable — ${outcome.reason}; work is on ${r.branch} in ${r.worktreePath}` })
+      continue
+    }
+    out.failed.push({
+      key: r.key,
+      file: r.file,
+      ids: r.fixed,
+      reason: `integration ${outcome ? `failed: ${outcome.reason ?? 'no reason given'}` : 'agent died'} — the fix commit ${r.commitSha} is safe on branch ${r.branch}; land it by hand`,
+    })
+  }
+  return out
 }
+
+// ---- Round 1: the review's findings ------------------------------------------------------------
+if (!repairable.length) log('No CONFIRMED or PLAUSIBLE findings — skipping straight to the discrepancy check.')
+const review = await repairRound(repairable, {
+  tag: 'fix',
+  phases: { triage: 'Triage', fix: 'Fix', integrate: 'Integrate fixes' },
+  intro:
+    `Fix the review findings below. They were raised by a red-team fleet that attacked ${featureBranch} ` +
+    `and then tried to refute its own claims; everything here survived refutation. You did not write ` +
+    `this code and you did not raise these findings.`,
+  method:
+    `For each: reproduce the failure from the code before changing anything. Make the smallest change ` +
+    `that removes the defect and add or extend a test that would have caught it, unless the repo has no ` +
+    `test for that area at all. A PLAUSIBLE finding turns on context the refuter could not settle — if ` +
+    `reading the code shows it is not in fact a defect, skip it with a reason rather than changing ` +
+    `working code.`,
+})
 
 // Act 1's results, needed by BOTH the discrepancy check (to know what was attempted) and the epic
 // comment below. Declared here rather than beside the comment: `const` is not hoisted, and reading
@@ -731,42 +892,70 @@ if (ready.length) {
 const buildLanded = build?.landed ?? []
 const buildHitl = build?.hitl ?? []
 const buildFailed = build?.failed ?? []
+const buildResolved = build?.resolved ?? []
 
+// ---- Discrepancy check -------------------------------------------------------------------------
 phase('Discrepancy check')
 const discrepancies = await tryAgent(
   `Judge epic #${epic} in ${repo} against what actually landed on ${featureBranch}.\n\n` +
     `THE EPIC IS THE STANDARD. Read its title, body, and acceptance criteria, and answer one question: ` +
-    `does what landed deliver what the epic asked for? Judge against the EPIC's criteria — not against ` +
-    `the sub-issues', which a separate review has already checked line by line. Your job is the altitude ` +
-    `they cannot see from: an epic requirement that no sub-issue ever covered is invisible to anyone ` +
-    `reading sub-issues, because it is missing from all of them. That decomposition gap is the single ` +
-    `most valuable thing you can find — a fleet can close every sub-issue perfectly and still not build ` +
-    `what was asked for.\n\n` +
+    `does what landed deliver what the epic asked for? Your altitude is the whole branch. Each ` +
+    `sub-issue's ACs were checked against its diff by its implementer's /code-review, and a Spec lens ` +
+    `already checked each epic AC line by line — do not re-report either. What only you can see is the ` +
+    `decomposition gap: an epic requirement no sub-issue ever covered is invisible to anyone reading ` +
+    `sub-issues, because it is missing from all of them. That is the single most valuable thing you ` +
+    `can find — a fleet can close every sub-issue perfectly and still not build what was asked for.\n\n` +
     `Read the sub-issues below as EVIDENCE of what was attempted and how the epic was decomposed — ` +
     `never as the standard, and never as a substitute for reading the diff. Do not rely on the ` +
     `implementers' summary comments for what was delivered: those describe what an author believed it ` +
     `built, and agree with the code by construction.\n\n` +
     `Landed: ${buildLanded.map((l) => `#${l.number}`).join(', ') || 'none'}.\n` +
     `Did NOT land, already tracked as escalations: ${buildHitl.map((h) => `#${h.number}`).join(', ') || 'none'} — ` +
-    `where an epic criterion is unmet only because one of these stalled, say so in one line and move on; ` +
-    `the merger already knows.\n\n` +
+    `where an epic criterion is unmet only because one of these stalled, say so in the summary in one ` +
+    `line and do not list it as an item; the merger already knows.\n\n` +
     `What landed is exactly git -C ${repoPath} diff ${baseSha}...HEAD and git -C ${repoPath} log ` +
     `${baseSha}..HEAD — use that pinned SHA, not a branch name, so nothing landed on ` +
     `${baseBranch ?? 'the base branch'} by anyone else during the run can leak into or out of your view.\n\n` +
-    `Report, against the epic: anything it specified that was not delivered (including anything no ` +
-    `sub-issue was ever filed for), anything delivered that it never asked for, and anything that ` +
-    `satisfies its wording while missing its intent. The branch has already been red-teamed for defects ` +
-    `and for per-sub-issue AC coverage — do not re-report either; you are judging the epic's goal.`,
-  {
-    schema: { type: 'object', properties: { discrepancies: { type: 'string' } }, required: ['discrepancies'] },
-    label: 'discrepancy-check',
-  }
+    `List each discrepancy as an item: "undelivered" (the epic specified it, the branch lacks it — ` +
+    `including anything no sub-issue was ever filed for), "unasked" (delivered, never asked for), or ` +
+    `"intent-missed" (satisfies the epic's wording, misses its intent). Scope each one:\n` +
+    `- "gap": one fixer can close it inside the design that landed — a missing branch of existing logic, ` +
+    `a small missing piece, wording met but intent missed at one site. Give its location and the fix.\n` +
+    `- "new-work": closing it needs a new feature, a new sub-issue, or a design or product decision. ` +
+    `Every "unasked" item is new-work: removing delivered scope is the merger's call.`,
+  { schema: DISCREPANCY_SCHEMA, label: 'discrepancy-check' }
 )
 
 // A dead discrepancy agent must not take the report down with it — every fix has already merged by
 // now, and the epic comment below is the only durable record of this run.
-const discrepancyText =
-  discrepancies?.discrepancies ?? 'UNKNOWN — the discrepancy-check agent died; re-run it manually.'
+const discrepancySummary =
+  discrepancies?.summary ?? 'UNKNOWN — the discrepancy-check agent died; re-run it manually.'
+const discrepancyItems = (discrepancies?.items ?? []).filter(Boolean)
+const gapItems = discrepancyItems.filter((d) => d.scope === 'gap')
+const newWork = discrepancyItems.filter((d) => d.scope !== 'gap')
+
+// ---- Round 2: the epic's gaps ------------------------------------------------------------------
+// new-work never reaches a fixer: it goes to the epic comment as HITL.
+const gaps = await repairRound(
+  gapItems.map((d) => ({
+    id: d.id, lens: 'Discrepancy', verdict: d.kind, severity: 'gap', claim: d.claim,
+    location: d.location, failureScenario: `the branch does not deliver epic #${epic} here`,
+    fix: d.fix ?? '', verdictReason: d.reason ?? '',
+  })),
+  {
+    tag: 'gap',
+    phases: { triage: 'Triage gaps', fix: 'Fix gaps', integrate: 'Integrate gap fixes' },
+    intro:
+      `Close the gaps below between epic #${epic} and what landed on ${featureBranch}. A discrepancy ` +
+      `check judged the whole branch against the epic and scoped each of these as a gap one fixer can ` +
+      `close inside the design that landed. You did not write this code.`,
+    method:
+      `For each: confirm the gap from the epic and the code before changing anything. Make the smallest ` +
+      `change that makes the branch deliver what the epic asked for, with a test where the repo tests ` +
+      `that area. If closing it turns out to need a new feature, a design decision, or scope the epic ` +
+      `leaves open, skip it with a reason and set hitl.triggered=true — that is new work for a human.`,
+  }
+)
 
 // ---- Merge-readiness comment on the epic -------------------------------------------------------
 // Composed HERE, in code, from values the run actually produced. The agent posts it; it does not
@@ -786,15 +975,23 @@ const tallyLine =
     .map(([lens, t]) => `${lens} ${t.CONFIRMED}C / ${t.PLAUSIBLE}P / ${t.REFUTED}R${t.UNJUDGED ? ` / ${t.UNJUDGED}U` : ''}`)
     .join(' · ') || 'no findings'
 
-// "Unresolved" is every repairable finding whose id no landed fix commit claims — skipped by the
+// "Unresolved" is every repairable item whose id no landed fix commit claims — skipped by the
 // fixer, dropped with its group's agent, or lost at integration. Deriving it from what actually
 // landed (rather than trusting each fixer's self-report) is what keeps a failed integration from
 // being reported as a fix.
-const fixedIds = new Set(fixed.flatMap((f) => f.ids ?? []))
+const fixedIds = new Set(review.fixed.flatMap((f) => f.ids ?? []))
+const gapFixedIds = new Set(gaps.fixed.flatMap((f) => f.ids ?? []))
 const SEVERITY_ORDER = { blocker: 0, major: 1, minor: 2 }
 const unresolved = repairable
   .filter((f) => !fixedIds.has(f.id))
   .sort((a, b) => (SEVERITY_ORDER[a.severity] ?? 3) - (SEVERITY_ORDER[b.severity] ?? 3))
+const unfixedGaps = gapItems.filter((d) => !gapFixedIds.has(d.id))
+const fixHitl = [...review.hitl, ...gaps.hitl]
+const fixFailed = [...review.failed, ...gaps.failed]
+const resolvedConflicts = [
+  ...buildResolved.map((c) => `- #${c.number} ${c.title} — ${c.tradeoffs}`),
+  ...[...review.resolved, ...gaps.resolved].map((c) => `- fix \`${c.file}\` (${(c.ids ?? []).join(', ')}) — ${c.tradeoffs}`),
+]
 
 const md = []
 md.push(`## Agent run — \`${featureBranch}\``)
@@ -804,7 +1001,8 @@ md.push(
 )
 
 const needsAttention =
-  unresolved.length + unjudged.length + buildHitl.length + hitl.length + buildFailed.length + failedFixes.length
+  unresolved.length + unjudged.length + newWork.length + unfixedGaps.length +
+  buildHitl.length + buildFailed.length + fixHitl.length + fixFailed.length
 md.push(
   needsAttention
     ? `### ⚠️ Before you merge — ${needsAttention} item(s)`
@@ -821,6 +1019,14 @@ if (unjudged.length) {
   md.push(`**Findings no refuter ever judged** — unvetted, deliberately not auto-fixed:`)
   md.push(unjudged.map((f) => `- \`${f.location}\` [${f.lens}] ${f.claim}`).join('\n'))
 }
+if (newWork.length) {
+  md.push(`**Epic discrepancies that need a human** — new work, deliberately not auto-fixed:`)
+  md.push(newWork.map((d) => `- [${d.kind}] ${d.claim}${d.reason ? ` — ${d.reason}` : ''}`).join('\n'))
+}
+if (unfixedGaps.length) {
+  md.push(`**Epic gaps no fix landed for:**`)
+  md.push(unfixedGaps.map((d) => `- \`${d.location}\` [${d.kind}] ${d.claim}`).join('\n'))
+}
 if (buildHitl.length) {
   md.push(`**Sub-tasks that did not land** (left open and assigned):`)
   md.push(buildHitl.map((h) => `- #${h.number} ${h.title} — ${h.reason}`).join('\n'))
@@ -829,9 +1035,9 @@ if (buildFailed.length) {
   md.push(`**Sub-tasks whose agent died** (work may survive on their branches):`)
   md.push(buildFailed.map((h) => `- #${h.number} ${h.title} — ${h.reason}`).join('\n'))
 }
-if (hitl.length || failedFixes.length) {
+if (fixHitl.length || fixFailed.length) {
   md.push(`**Fixes that did not land:**`)
-  md.push([...hitl, ...failedFixes].map((h) => `- \`${h.file}\` — ${h.reason}`).join('\n'))
+  md.push([...fixHitl, ...fixFailed].map((h) => `- \`${h.file}\` — ${h.reason}`).join('\n'))
 }
 
 md.push(`### Landed`)
@@ -840,22 +1046,30 @@ md.push(
     ? buildLanded.map((l) => `- #${l.number} ${l.title} — \`${l.commitSha ?? '?'}\` (${l.model ?? '?'})`).join('\n')
     : '_nothing_'
 )
+if (resolvedConflicts.length) {
+  md.push(`**Conflicts the resolver settled** — check each trade-off:`)
+  md.push(resolvedConflicts.join('\n'))
+}
 
 md.push(`### Review — ${tallyLine}`)
 md.push(
   `All five lenses attacked \`${baseSha}...HEAD\`, then a fresh refuter per lens tried to kill every ` +
     `claim. Only non-refuted findings were fixed. ` +
-    (fixed.length
-      ? `Fixed and landed: ${fixed.map((f) => `\`${f.file}\` (${(f.ids ?? []).join(', ')})`).join(', ')}.`
+    (review.fixed.length
+      ? `Fixed and landed: ${review.fixed.map((f) => `\`${f.file}\` (${(f.ids ?? []).join(', ')})`).join(', ')}.`
       : `No fixes landed.`)
 )
-if (skipped.length) {
-  md.push(`Deliberately skipped by the fixer:`)
-  md.push(skipped.map((s) => `- \`${s.file}\` ${s.id} — ${s.reason}`).join('\n'))
+const allSkipped = [...review.skipped, ...gaps.skipped]
+if (allSkipped.length) {
+  md.push(`Deliberately skipped by a fixer:`)
+  md.push(allSkipped.map((s) => `- \`${s.file}\` ${s.id} — ${s.reason}`).join('\n'))
 }
 
 md.push(`### Does this deliver the epic?`)
-md.push(discrepancyText)
+md.push(discrepancySummary)
+if (gaps.fixed.length) {
+  md.push(`Gaps closed: ${gaps.fixed.map((f) => `\`${f.file}\` (${(f.ids ?? []).join(', ')})`).join(', ')}.`)
+}
 md.push(`<sub>Posted by orchestrate-implementation. The epic stays open — merging is a human step.</sub>`)
 
 const body = md.join('\n\n')
@@ -884,14 +1098,15 @@ if (!reported?.posted) {
 }
 
 return {
-  fixed,
-  skipped,
+  fixed: review.fixed,
+  skipped: allSkipped,
   unjudged: unjudged.map((f) => ({ id: f.id, lens: f.lens, claim: f.claim, location: f.location })),
   unresolved: unresolved.map((f) => ({ id: f.id, lens: f.lens, claim: f.claim, location: f.location, severity: f.severity })),
-  hitl,
-  failed: failedFixes,
+  hitl: fixHitl,
+  failed: fixFailed,
   tally,
-  discrepancies: discrepancyText,
+  discrepancies: { summary: discrepancySummary, gapsFixed: gaps.fixed, gapsUnfixed: unfixedGaps, newWork },
+  resolvedConflicts,
   epicComment: { posted: Boolean(reported?.posted), url: reported?.commentUrl, reason: reported?.reason, body },
 }
 ```
@@ -908,8 +1123,10 @@ implementations committed, integration dead" (Workflow A) or "all fixes committe
 2. **Check every worktree's state** — `git -C <wt> status --porcelain` and `git -C <wt> log --oneline -1`.
    A fixer killed mid-edit leaves uncommitted changes; that partial work must be redone against the
    base, never committed on trust.
-3. **Check the feature branch too.** The integrator is serial, so a mid-round death leaves a prefix of
-   branches merged and the rest not. `git -C <repoPath> log --oneline` against the round's branch list
+3. **Check the feature branch too.** Integration is serial, so a mid-round death leaves a prefix of
+   branches merged and the rest not. A resolver killed mid-conflict leaves a **rebase in progress** in
+   that unit's worktree (`git -C <wt> status` names it): `git rebase --abort` there before resuming, so
+   the resolver starts from the conflict rather than from half a resolution. `git -C <repoPath> log --oneline` against the round's branch list
    tells you exactly where it stopped.
 4. **Edit the persisted script, then resume**: `Workflow({ scriptPath, resumeFromRunId })`. The longest
    unchanged prefix of `agent()` calls replays from cache, so successful implementations cost nothing.
@@ -927,16 +1144,21 @@ implementations committed, integration dead" (Workflow A) or "all fixes committe
    inside act 2's diff.
 
 Acts are separately resumable: if act 2's review completed and Workflow B died, re-run Workflow B
-alone with the same `findings` — act 1's work is already on the branch.
+alone with the same `findings` — act 1's work is already on the branch. Round-1 fixes that already
+landed are on the branch too, so resuming via `resumeFromRunId` beats a fresh re-run, which would
+hand the same findings to fixers again.
 
 ## Notes on the design choices baked into these templates
 
-- **Review is branch-wide and happens once, after everything has landed.** The earlier design put an
-  Opus reviewer on each sub-task's diff immediately after its implementer. That review could not see
-  the other sub-tasks — so the one class of defect a parallel fleet reliably produces, the interaction
-  between two independently-correct changes, had no reviewer at all. Moving the review to the
-  assembled branch also collapses N reviewer agents into one five-lens attack + refute pass, which is
-  cheaper *and* harder on the code.
+- **Review runs at two grains, and the expensive one runs once.** The first design put an Opus
+  reviewer on each sub-task's diff; the next removed per-sub-task review entirely and had the
+  implementer skip `/implement`'s own `/code-review`. Both priced review wrong. A per-sub-task review
+  cannot see the other sub-tasks, so the one class of defect a parallel fleet reliably produces — the
+  interaction between two independently-correct changes — needs the assembled branch, and
+  `adversarial-code-review` there is the costly five-lens attack + refute pass, so it runs exactly
+  once. But the sub-issue's own ACs and the repo's standards are cheapest to check where the author
+  still holds the context and the fix is one edit away, so `/code-review` stays inside `/implement`.
+  It also takes sub-issue AC coverage off the Spec lens, which is why that lens reads the epic alone.
 - **The fixed point is a pinned SHA, not a branch name.** `trunk` was hardcoded in an earlier draft,
   which is wrong in any repo that names its integration branch something else — but resolving the name
   correctly is only half the fix. A branch name is a moving reference: if anyone lands on the base
@@ -969,23 +1191,34 @@ alone with the same `findings` — act 1's work is already on the branch.
   would systematically over-spend on the first and under-spend on the second. When the triage agent
   dies, the tier defaults to `opus` — over-spending on a fix is recoverable; a botched fix on a branch
   nobody will review again is not.
-- **Integration is serial and never resolves conflicts.** Only one agent writes to the feature branch,
-  one branch at a time, in the run's own worktree. Concurrent `--ff-only` merges against a moving ref
-  produce lost updates and conflicts that are artifacts of the schedule rather than the code. And an
-  integrator that resolves conflicts is making semantic decisions about code it has not read, in the
-  one place where a wrong guess is invisible — so a conflict aborts to HITL, always.
+- **Integration is serial, and conflicts go to a resolver rather than straight to HITL.** Only one
+  agent writes to the feature branch, one unit at a time, in the run's own worktree. Concurrent
+  `--ff-only` merges against a moving ref produce lost updates and conflicts that are artifacts of the
+  schedule rather than the code. An earlier draft aborted every conflict to HITL, which stalls a unit
+  whose conflict is as mechanical as two sub-tasks each adding an import. The integrator still never resolves
+  anything: it is a Sonnet agent that has not read either side's intent, and in that seat a wrong guess
+  is invisible. It stops with the rebase in progress, in the unit's **own** worktree, so the run's
+  worktree never holds a half-finished rebase. A dedicated Opus resolver then runs
+  `resolving-merge-conflicts`, which decides each hunk from both sides' primary sources and records
+  every trade-off in the commit. That skill assumes the operation must finish; this one can escalate,
+  so the resolver prompt adds the **unresolvable** criteria: a tie the stated goal cannot break, a
+  resolution needing new behaviour, checks that cannot go green, or a hunk in security-sensitive code.
+  Resolved trade-offs surface in the epic comment, so a dropped intent is something the merger reads,
+  not something they discover.
 - **Grouping fixes by file is the concurrency unit.** Two fixers editing the same file in different
-  worktrees produce two commits that conflict at integration, and the second one aborts to HITL for no
-  reason but scheduling. Grouping by file makes those conflicts impossible by construction; only
-  genuinely cross-file fixes can still collide.
+  worktrees produce two commits that conflict at integration, and the second one costs a resolver
+  run for no reason but scheduling. Grouping by file makes those conflicts impossible by
+  construction; only genuinely cross-file fixes can still collide, and those go to the resolver.
 - **Worktree lifecycle is scoped to one unit of work** (one sub-task, or one fix group), removed once
   its branch lands. This is why the claim/fix stages create worktrees explicitly with `git worktree
   add` rather than via `agent()`'s `opts.isolation: 'worktree'` — that option gives each *call* its own
   fresh worktree, which would hand a later stage a different checkout than the earlier one used.
-- **`pipeline()` over `parallel()`** for claim/implement and for fixes: those units don't need to be
-  synchronized with each other, so the slowest doesn't block the rest. The barrier before integration
-  is the exception that proves the rule — a serial integrator genuinely needs the full set before it
-  can order it (see the Workflow tool's own guidance on when a barrier is/isn't justified).
+- **A lane pool, not `pipeline()`,** for claim/implement and for fixes. `pipeline()` runs every item
+  concurrently up to Workflow's own cap (`min(16, cores-2)`), so a wide epic would put 16
+  implementers in flight at once, the load that provokes the fleet-wide overloads described below. The pool
+  keeps per-item stage chaining (claim → implement runs in sequence *within* a lane) while bounding
+  the lanes to `maxParallel`. The barrier before integration is the exception that proves the rule:
+  serial integration genuinely needs the full set before it can order it.
 - **The outer `while` loop re-runs discovery** because landing one sub-task can unblock another (a
   dependency edge closes). The `MAX_ROUNDS` cap is a backstop, not a design target — it's logged when
   hit rather than silently truncating, since the caller needs to know coverage may be partial.
@@ -995,16 +1228,24 @@ alone with the same `findings` — act 1's work is already on the branch.
   call also excludes already-*assigned* issues, which is what keeps a sub-task claimed in an earlier,
   still-in-flight round from being re-claimed by a later round's pipeline — assignment doubles as the
   concurrency guard, dependency status doubles as the ordering guard.
-- **The two spec checks sit at different altitudes, and must not be given the same input.** The Spec
-  lens gets the composite spec — epic plus every landed sub-issue's ACs — and asks, per AC, whether
-  code satisfies it. The discrepancy check gets the **epic only** as its standard and asks whether the
-  branch delivers what the epic asked for. An intermediate draft made both composite, which was a
-  mistake: it turned the discrepancy check into a coarser second copy of the Spec lens and gave up the
-  one failure only it can catch — an epic requirement that *no sub-issue was ever filed for*. That gap
-  is invisible to anything reading sub-issue ACs precisely because it is absent from all of them, and
-  it is the characteristic way a parallel fleet fails: every child closes green, the parent is still
-  not built. So the discrepancy check reads sub-issues as evidence of what was attempted and how the
-  epic was decomposed, never as the criteria it grades against.
+- **The three spec checks sit at different altitudes, and must not be given the same input.** Each
+  implementer's `/code-review` grades its diff against its own sub-issue's ACs. The Spec lens gets the
+  **epic** and asks, per epic AC, whether code satisfies it at `path:line`. The discrepancy check gets
+  the epic too, but judges its *intent* over the whole branch. An earlier draft fed the Spec lens a
+  composite of epic plus every sub-issue; with sub-issue ACs already covered per sub-task, that only
+  graded each AC twice. An intermediate draft made the discrepancy check composite as well, which
+  turned it into a coarser copy of the Spec lens and gave up the one failure only it can catch: an
+  epic requirement *no sub-issue was ever filed for*. That gap is invisible to anything reading
+  sub-issue ACs precisely because it is absent from all of them, and it is the characteristic way a
+  parallel fleet fails: every child closes green, the parent is still not built. So the discrepancy
+  check reads sub-issues as evidence of what was attempted and how the epic was decomposed, never as
+  the criteria it grades against.
+- **Discrepancies are scoped, and only gaps get fixed.** The discrepancy check sorts each item into
+  `gap` (closable by one fixer inside the design that landed) or `new-work` (a missing feature, a
+  design or product decision, any delivered-but-unasked scope). The last fix round takes the gaps
+  through the same triage, lanes, and integration as the findings. `new-work` goes to the epic comment:
+  a fixer handed a missing feature would be doing unreviewed implementation after the only review
+  already ran.
 - **The epic gets a comment; the script writes it, an agent only posts it.** An earlier draft never
   wrote to the epic at all — it read the epic three times and wrote to it zero times, so a whole run
   (sub-tasks landed, five lenses attacked, fixes applied, spec gaps found) existed only in the
@@ -1046,10 +1287,10 @@ alone with the same `findings` — act 1's work is already on the branch.
   `TypeError` aborted a workflow whose work was sitting safely on disk. So: null-check every stage, and
   let nothing outside `pipeline()` — result handler, integrator rows, or final discrepancy read —
   dereference an unchecked value.
-- **A missing integrator row is reported, not assumed.** The integrator returns rows keyed by issue
-  number / group key rather than positionally, and the result handler treats an absent row as a failure
-  that names the surviving commit and branch. A single agent handling N merges is exactly where a
-  partial answer is likely, and a dropped row must not read as "landed".
+- **A dead or silent integrator is reported, not assumed.** Integration is one agent call per unit,
+  and anything other than `status: "landed"` (a null, `failed`, an unresolvable conflict) becomes a
+  HITL or failure entry naming the commit and branch still holding the work. A `targetBroken` stops
+  the loop and names every unit it stranded, because every later merge would hit the same wrong HEAD.
 - **Back off; don't hammer.** `tryAgent` re-spawns a dead call up to three times with escalating waits
   from a 60s floor. A 529 means the provider is overloaded, so an immediate retry adds to the very load
   that caused the failure — and since the whole fleet dies together, every lane would retry in lockstep.
@@ -1062,3 +1303,4 @@ alone with the same `findings` — act 1's work is already on the branch.
   guarantees it arrives as an object — a stringified value is a live possibility on any run, not a
   one-off. If you add a new field, destructure it up there too rather than reaching for `args.newField`
   mid-script, or you reintroduce the silent-`undefined` hole for that one field.
+

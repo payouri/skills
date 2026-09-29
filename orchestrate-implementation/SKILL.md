@@ -1,6 +1,6 @@
 ---
 name: orchestrate-implementation
-description: Orchestrate implementation of an epic/task and its open sub-tasks end-to-end using parallel sub-agents in isolated git worktrees, then red-team the assembled feature branch with adversarial-code-review and fix every surviving defect at the right model tier. Use when the user wants a multi-sub-task epic driven to completion hands-off, says "orchestrate this", "implement all the open sub-tasks in parallel", or points at an epic issue with open children.
+description: Orchestrate implementation of an epic/task and its open sub-tasks end-to-end using parallel sub-agents in isolated git worktrees, then red-team the assembled feature branch with adversarial-code-review and fix every surviving defect at the right model tier. Use when the user wants a multi-sub-task epic driven to completion hands-off, says "orchestrate this", "implement all the open sub-tasks in parallel", or points at an epic issue with open children. Not for a single issue (use /implement) nor a label-driven backlog with no epic (use orchestrate-backlog).
 argument-hint: "<epic issue number or URL>"
 ---
 
@@ -17,14 +17,20 @@ The run is **three acts, orchestrator in the loop between each**:
 
 | Act              | What runs                                                              | Who reviews                |
 | ---------------- | ---------------------------------------------------------------------- | -------------------------- |
-| **1. Build**     | Workflow A — discover → claim → implement → integrate, looped           | nobody                     |
+| **1. Build**     | Workflow A — discover → claim → implement → integrate, looped           | each implementer, via `/implement`'s own `/code-review` on its diff |
 | **2. Attack**    | `adversarial-code-review` over the whole feature branch, all five lenses | 5 attackers + 5 refuters |
-| **3. Repair**    | Workflow B — tiered fixers for every non-refuted finding, discrepancy check, then the epic comment | nobody |
+| **3. Repair**    | Workflow B — tiered fixers for every non-refuted finding, discrepancy check, gap fixers, then the epic comment | nobody |
 
-Review is **branch-wide and once**, not per-sub-task. An implementer implements and stops; nothing
-reviews its diff in isolation. That is deliberate — a defect that exists only because sub-task #12
-and sub-task #17 landed together is invisible to a per-sub-task reviewer, and is exactly what act 2
-is for.
+Review runs at **two grains**. `/code-review` is cheap and runs per sub-task, inside `/implement`,
+where the author still holds the context and the sub-issue's ACs are the whole spec: the implementer
+fixes its own findings before it commits. `adversarial-code-review` is expensive and runs **once**,
+on the assembled branch, because a defect that exists only because sub-task #12 and sub-task #17
+landed together is invisible to any per-sub-task reviewer.
+
+**Conflicts are resolved, not escalated, by default.** Whenever a rebase onto the feature branch
+conflicts, a dedicated resolver agent runs the sibling `resolving-merge-conflicts` skill
+(`../resolving-merge-conflicts/SKILL.md`) on it. The unit escalates to HITL only when the resolver
+judges the conflict **unresolvable** — the criteria are in REFERENCE.md's resolver prompt.
 
 ## 0. Resolve the tracker, the epic, and the branch
 
@@ -68,13 +74,15 @@ Run Workflow A from [REFERENCE.md](REFERENCE.md) § Workflow A. It:
 1. **Discovers** open, unblocked, unassigned sub-tasks and estimates each one's complexity/blast
    radius from its issue text (touches `core` public API, `unsafe`, an ADR-covered area, or a wide
    file footprint → `standard`/Sonnet; a narrow, low-risk, well-specified change → `simple`/Haiku).
-2. Runs **claim → implement** as a `pipeline()`, so sub-tasks at different stages overlap. The
-   implementer commits one squashed commit on its own `subtask-<n>` branch and **stops there** — it
-   does not review, does not merge, does not close.
-3. Barriers, then runs **one serial integrator** that rebases and `--ff-only` merges each sub-task
-   branch onto the feature branch one at a time, comments and closes each issue as it lands, and
-   removes the worktree. Serial because N agents racing one branch ref is how you get lost updates
-   and phantom conflicts.
+2. Runs **claim → implement** in a pool of `maxParallel` lanes (default 4), so at most that many
+   sub-tasks are in flight and a lane refills as one finishes. The implementer runs `/implement`
+   end to end — including its `/code-review` step on its own diff, fixing every finding it can —
+   then commits one squashed commit on its own `subtask-<n>` branch and **stops there**: it does not
+   merge, does not close.
+3. Barriers, then integrates **serially**, one sub-task branch at a time: rebase in the sub-task's
+   worktree, hand any conflict to the resolver, `--ff-only` merge onto the feature branch, comment and
+   close the issue, remove the worktree. Serial because N agents racing one branch ref is how you get
+   lost updates and phantom conflicts.
 4. Loops rounds of discovery until no eligible sub-tasks remain (landing one can unblock another).
 
 ## 2. Act 2 — attack
@@ -93,58 +101,30 @@ act 2 is you executing its procedure and reading its rulebooks off disk, not a `
   feature branch, and halting here leaves the branch unreviewed on top of unexplained.
 - **Lenses**: all five — Bugs, Maintainability, Security, Standards, Spec. Pass them explicitly so
   its §2 `AskUserQuestion` does not fire.
-- **Spec rulebook**: a **composite spec** — the epic's body and acceptance criteria, *plus the body
-  and ACs of every sub-issue that landed*. Build it as described below. The Spec lens is never
-  unavailable here — an epic always has a spec.
+- **Spec rulebook**: the **epic** — its body and acceptance criteria, fetched fresh from the tracker.
+  Its §3 would assemble a composite spec from every sub-issue; skip that here, because each
+  implementer's `/code-review` already graded its diff against its own sub-issue's ACs. Name the
+  sub-issues that did not land so the lens ignores the epic criteria only they would have met.
 
 Don't re-implement its attack/refute logic. Run its script, hold its per-lens verdicts, and carry the
 `REFUTED` ones through to the report's audit log.
 
-### Building the composite spec
+### Three spec checks, three altitudes
 
-The epic is not the whole spec. An epic states the goal; its sub-issues carry the acceptance criteria
-the implementers actually worked from, and those ACs are frequently the only place a requirement is
-written down. A Spec lens handed the epic alone can only catch gaps visible at epic altitude, and will
-pass a branch where a sub-issue's third AC was quietly skipped.
+Each check compares code to intent at a different grain, and none replaces another:
 
-Assemble the bundle before invoking, per the tracker convention from step 0:
+|  | **`/code-review` Spec axis** (act 1) | **Spec lens** (act 2) | **Discrepancy check** (act 3) |
+| --- | --- | --- | --- |
+| Judges against | the sub-issue's ACs | the epic's ACs | the epic's **intent** |
+| Grain | one sub-task's diff | line-level on the branch, `path:line` | whole branch |
+| Catches | a sub-issue AC its implementer skipped | an epic AC no code satisfies | a requirement **no sub-issue was ever filed for** |
 
-1. Fetch the epic's body and acceptance criteria.
-2. Fetch **each landed sub-issue's body and ACs by number**, fresh from the tracker.
-3. Label each block with its issue number, and mark which ones landed.
-
-Two rules about what goes in:
-
-- **Fetch sub-issue bodies from the tracker, never reuse the implementers' summaries.** Act 1 returns
-  a `summary` per sub-task, but that is the implementer's account of what it built — grading code
-  against it asks the author to set its own exam, and every Spec finding worth having is precisely
-  where the two diverge.
-- **Scope to sub-issues that landed, and name the ones that didn't.** A sub-task that escalated to
-  HITL has unmet ACs *by design*; those are already tracked as escalations and re-reporting them as
-  Spec defects buries the real gaps in noise. List the non-landed issue numbers in the rulebook and
-  tell the lens to ignore their ACs.
-
-### Two spec checks, two altitudes
-
-The Spec lens and act 3's discrepancy check both compare code to intent, and it is tempting to give
-them the same input. Don't — the composite spec belongs to the lens only:
-
-|  | **Spec lens** (act 2) | **Discrepancy check** (act 3) |
-| --- | --- | --- |
-| Judges against | epic **+ every landed sub-issue's ACs** | the **epic's own criteria** |
-| Question | is each stated AC satisfied by code? | does this deliver what the epic asked for? |
-| Grain | line-level, anchored to `path:line` | whole-branch |
-| Catches | a sub-issue AC nobody implemented | a requirement **no sub-issue was ever filed for** |
-
-The second row is the whole point. A fleet can close every sub-issue perfectly and still fail the
-epic, because the decomposition dropped something on the floor before implementation began — and that
-gap is invisible to anyone reading sub-issue ACs, since it is missing from all of them. Making the
-discrepancy check composite too collapses it into a second, coarser copy of the Spec lens and loses
-the one class of failure only it can see.
-
-So the discrepancy check reads sub-issues as **evidence of what was attempted**, never as the
-standard. When an epic criterion is unmet only because a sub-task escalated, it says so in one line
-rather than re-litigating it — the merger already has that from the epic comment.
+The last column is the whole point of act 3. A fleet can close every sub-issue perfectly and still
+fail the epic, because the decomposition dropped something on the floor before implementation
+began — invisible to anyone reading sub-issue ACs, since it is missing from all of them. So the
+discrepancy check reads sub-issues as **evidence of what was attempted**, never as the standard.
+When an epic criterion is unmet only because a sub-task escalated, it says so in one line rather than
+re-litigating it — the merger already has that from the epic comment.
 
 ## 3. Act 3 — repair
 
@@ -153,13 +133,20 @@ produced — `REFUTED` and `UNJUDGED` included, since the script both filters fo
 tallies the rest — plus **act 1's return value** as `build`. It:
 
 1. **Triages each finding's _fix_ complexity** — not the defect's severity. A blocker fixed by
-   flipping a comparison is `trivial`/Haiku; a minor smell whose fix reshapes an interface is
-   `intricate`/Opus.
+   flipping a comparison is `trivial`/Haiku; a fix that spans a few functions within the existing
+   design (a missing guard, a new test, a call site updated to match) is `moderate`/Sonnet; a minor
+   smell whose fix reshapes an interface is `intricate`/Opus, and so is any fix that fits none of
+   these.
 2. Groups findings by file so two fixers never contend for the same lines, fixes each group in its
-   own worktree off the feature branch, then lands them through the same serial-integrator discipline.
-3. Runs the **discrepancy check** — the epic's own criteria vs. what actually landed, measured against
-   `baseSha`. See the split below: this one judges against the **epic**, not the sub-issues.
-4. **Comments the merge-readiness report on the epic** — unconditionally, and it does not close it.
+   own worktree off the feature branch across `maxParallel` lanes, then lands them through the same
+   serial integration, resolver included.
+3. Runs the **discrepancy check** — the epic's intent vs. what actually landed, measured against
+   `baseSha` — and sorts each discrepancy by **scope**: a `gap` one fixer can close inside the design
+   that landed, or `new-work` (a missing feature, a design or product call, any delivered-but-unasked
+   scope).
+4. Runs a **last fix round** on the `gap` items, same tiering, lanes and integration. `new-work` items
+   are never handed to a fixer; they go to the epic comment as HITL.
+5. **Comments the merge-readiness report on the epic** — unconditionally, and it does not close it.
 
 `REFUTED` findings are never fixed. `UNJUDGED` findings (the refuter died before verdicting them) are
 **reported, never auto-fixed** — nothing has vetted them, so a fixer would be acting on an unchecked
@@ -176,7 +163,10 @@ The comment is the durable record, addressed to whoever decides whether the bran
   handed raw results is free to round "one confirmed blocker unfixed" down to "minor issues remain".
 - **Leads with what blocks a merge**: every non-refuted finding no fix landed for (severity orders the
   list, it doesn't gate membership — a survived `major` matters to the merger too), every `UNJUDGED`
-  claim, every sub-task or fix that escalated or died, and where that work is still sitting.
+  claim, every `new-work` discrepancy and unfixed gap, every sub-task or fix that escalated or died,
+  and where that work is still sitting.
+- **Names every resolved conflict with its trade-offs**, so the merger can check each dropped intent
+  instead of discovering it.
 - **Posted even on a clean run.** Silence can't distinguish "nothing outstanding" from "the fleet
   never got there", so a clean run says so explicitly.
 - **Never closes the epic, never touches labels.** The epic closes when a human merges the branch,
@@ -188,11 +178,12 @@ reads as in-progress and gets skipped by later rounds on the assignee alone.
 
 ## 4. Hard rules every act must enforce
 
-- **Nobody reviews their own work, and nobody reviews per-sub-task.** Implementers implement.
-  Attackers attack a branch they didn't write. Fixers fix findings they didn't raise.
-- **Implementers never invoke `/code-review` or `/adversarial-code-review`.** Review is act 2's job,
-  once, over the assembled branch. A per-sub-task review is wasted spend and blind to interaction
-  defects.
+- **Each grain has its reviewer.** Implementers run `/implement`'s `/code-review` on their own diff
+  and fix what it finds. Attackers attack a branch they didn't write. Fixers fix findings they didn't
+  raise.
+- **`adversarial-code-review` runs once, in act 2, over the assembled branch** — never per sub-task,
+  never from inside an implementer or fixer. It is the expensive pass, and per sub-task it is blind
+  to interaction defects anyway.
 - **One worktree per sub-task and per fix group**, removed once its branch has landed. Never shared
   between two units of work running concurrently.
 - **Only the integrator writes to the feature branch**, and only serially, in the run's own worktree.
@@ -202,15 +193,19 @@ reads as in-progress and gets skipped by later rounds on the assignee alone.
   guard that reads as safety while measuring nothing that constrains the merge. `rev-parse
   --abbrev-ref HEAD` must equal the feature branch; anything else is HITL, and the integrator never
   runs `checkout` to make it match.
-- **The integrator never resolves a conflict.** On any conflict it aborts the rebase, leaves the
-  branch unmerged, and reports HITL. A guessed resolution corrupts the branch silently; a stalled
-  sub-task doesn't.
+- **A conflict goes to the resolver, never to a guess.** The integrator stops with the rebase in
+  progress in the unit's own worktree and hands it over. The resolver, an Opus agent at `medium`
+  effort, runs `resolving-merge-conflicts`: every hunk is decided from each side's primary sources,
+  checks run green, and trade-offs are written into the commit. When the resolver judges the conflict
+  unresolvable, it aborts the rebase, and the unit stalls to HITL with the hunk and reason named.
+  The integrator itself never edits a conflicted file.
 - **One commit per sub-task and per fix group lands on the feature branch.** Intermediate commits are
   squashed before merge — the feature branch is local and unpublished, so squashing here doesn't
   conflict with this repo's "never amend published commits" rule.
 - **Never push, open a PR, or merge the feature branch into the base branch** — that's a separate,
   explicitly human-confirmed step.
-- **HITL escalation, not a forced merge**, on a security/destructive-action concern or any conflict.
+- **HITL escalation, not a forced merge**, on a security/destructive-action concern or a conflict
+  the resolver judged unresolvable.
   Leave the issue open, **comment why**, keep going with the rest of the fleet. An escalation nobody
   wrote down is indistinguishable from work still in flight.
 - **The run leaves a trace on the tracker, not just in the terminal.** The epic gets the
@@ -237,12 +232,14 @@ own report never mentions.
 
 Once act 3 returns, give the user exactly five sections:
 
-- **Landed** — sub-tasks that reached the feature branch, with the model tier each used.
+- **Landed** — sub-tasks that reached the feature branch, with the model tier each used, and every
+  conflict the resolver settled with its trade-offs.
 - **Review** — per-lens tally (`Bugs 2 confirmed / 1 plausible / 3 refuted · Security 0 / 0 / 2`),
   then every non-refuted finding and whether its fix landed. Never rerank findings across lenses:
   the separation is what stops a loud Maintainability haul from burying the one Bugs blocker.
 - **Not fixed** — `UNJUDGED` findings, plus any fix that failed or escalated. These are the user's.
-- **Discrepancies** — epic spec vs. what was delivered.
+- **Discrepancies** — epic intent vs. what was delivered: gaps fixed, gaps unfixed, `new-work`
+  escalated.
 - **HITL escalations** — every unit of work that stopped short of landing and why, plus any foreign
   commit or concurrent run the preflight saw, or "none".
 
