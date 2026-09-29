@@ -102,8 +102,8 @@ entry point.
   branches, and disposes of what's left. It runs even when every lane failed — that's when the most is
   stranded.
 - **HITL escalation, not a workaround**, when an issue hits a security or destructive-action concern,
-  or a conflict the reviewer can't resolve after a genuine attempt. Stop _fixing_, record why, keep the
-  rest of the fleet going — but still commit and still dispose.
+  or, when landing, a conflict the resolver judged unresolvable (see [LANDING.md](LANDING.md)). Stop
+  _fixing_, record why, keep the rest of the fleet going — but still commit and still dispose.
 - **A dead agent degrades one lane, never the fleet — and know which death it is.** `agent()` returns
   `null` rather than throwing, so null-check every stage inside the lane and let nothing after the pool
   dereference an unchecked value. An **overload** kills every in-flight agent at once and wants
@@ -160,8 +160,9 @@ may well conflict.
 
 If they say land, follow [LANDING.md](LANDING.md) — the same rules, entered from here instead of from
 the script. Post-run there is no pool to race, so take the branches one at a time, each in its own
-sub-agent: rebase onto current trunk, re-run the validation gate, fast-forward, close the issue. A
-branch whose gate fails after a genuine attempt stays parked and is reported, and the remaining
-branches still get their turn. Never push.
+sub-agent: rebase onto current trunk, hand any conflict to the resolver, re-run the validation gate,
+fast-forward, close the issue. A branch whose conflict the resolver judged unresolvable, or whose gate
+fails after a genuine attempt, stays parked and is reported, and the remaining branches still get
+their turn. Never push.
 
 If they say park, say so plainly and stop. Parked is a finished state, not a failure.

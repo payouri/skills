@@ -44,14 +44,64 @@ now. Without that, an agent that finds trunk unexpectedly moved starts inventing
 
 A task's claim-time base is stale by the time it lands, because earlier tasks in the same run already
 moved trunk. So rebase onto trunk's **current** tip, not the recorded base, and expect conflicts
-between tasks that touch the same surface — resolve them via `/resolving-merge-conflicts`, keeping the
-intent of both sides.
+between tasks that touch the same surface.
+
+Rebase in a **landing worktree** for the branch (`git worktree add ../.afk-worktrees/land-<n>
+afk/issue-<n>`): the reviewer already disposed of the issue's own worktree, and the primary checkout
+holds trunk. A conflicted rebase then stops there, never in the checkout the fast-forward runs from.
+Dispose of the landing worktree once the branch has landed or the rebase is aborted.
+
+**A conflict goes to a resolver, not to HITL.** The landing agent stops with the rebase in progress,
+neither resolving nor aborting it, and reports the conflicted paths. A dedicated resolver agent then
+takes the worktree: Opus at `medium` effort, running the sibling
+[`resolving-merge-conflicts`](../resolving-merge-conflicts/SKILL.md) skill. In-run, the resolver runs
+inside the land lock, since trunk must not move while it works. The landing agent never edits a
+conflicted file: it has not read either side's intent, and a wrong guess there reaches trunk unseen.
+
+That skill assumes the operation must finish. Landing can escalate, so the resolver judges each hunk
+first. The conflict is **unresolvable** when any hunk meets one of these:
+
+- the two intents are incompatible and the stated goal (land issue #n on top of what trunk already
+  holds, undoing none of it) cannot break the tie, because either choice drops behaviour an issue
+  explicitly requires;
+- carrying both intents needs new behaviour, beyond the mechanical glue the skill allows;
+- the repo's checks cannot go green on the resolved tree without inventing behaviour;
+- the hunk is security-sensitive or destructive code, where a wrong resolution would be silent.
+
+Unresolvable: `git rebase --abort`, report the hunk and the criterion it met. Otherwise the resolver
+carries the skill to its end (checks green, `GIT_EDITOR=true git rebase --continue`, still one commit,
+trade-off notes in its message) and returns the trade-offs. The landing agent then resumes from the
+gate below.
+
+A resolver prompt, adapted from `orchestrate-implementation`'s:
+
+```js
+const resolvePrompt = ({ number, title, worktreePath, conflictPaths }) =>
+  `A rebase of afk/issue-${number} onto trunk stopped on a conflict in the worktree ${worktreePath}. ` +
+  `Conflicted paths: ${(conflictPaths ?? []).join(', ') || 'see git status'}. Resolve it with the ` +
+  `resolving-merge-conflicts skill — invoke it; if it is not invocable in this session, read its SKILL.md ` +
+  `and follow it exactly. Work ONLY in ${worktreePath}; never touch trunk or the primary checkout.\n\n` +
+  `The stated goal, for the skill's tie-breaker: land issue #${number} "${title}" on top of trunk without ` +
+  `undoing anything already there. The trunk side is work already landed — its commits reference the ` +
+  `issues they came from; read those issues as that side's intent.\n\n` +
+  `The skill assumes the operation must finish. Here escalation exists, so JUDGE each hunk first. The ` +
+  `conflict is UNRESOLVABLE when any hunk meets one of these: the two intents are incompatible and the ` +
+  `stated goal cannot break the tie; carrying both needs new behaviour beyond mechanical glue; the ` +
+  `repo's checks cannot go green without inventing behaviour; the hunk is security-sensitive or ` +
+  `destructive code. If unresolvable: git -C ${worktreePath} rebase --abort, and return ` +
+  `verdict="unresolvable" naming the hunk and the criterion. Otherwise finish the skill — checks green, ` +
+  `GIT_EDITOR=true git rebase --continue, still ONE commit with the trade-off notes in its message — and ` +
+  `return verdict="resolved" with the trade-offs and the checks that ran.`
+// call with { schema: RESOLVE_SCHEMA, model: 'opus', effort: 'medium' }
+// RESOLVE_SCHEMA: { verdict: 'resolved' | 'unresolvable', tradeoffs, checks, reason }
+```
 
 Then re-run the repo's full validation gate **after** the rebase. This is the point of the exercise: a
 rebase onto another lane's work breaks code that passed in isolation, and only a post-rebase gate
-catches it. If the gate still fails after a genuine fix attempt, or the conflict is unresolvable,
-`git rebase --abort` so the branch is left intact, report `landed=false` with HITL, and land nothing.
-A red trunk costs the human more than an unlanded branch.
+catches it. If the gate still fails after a genuine fix attempt, or the resolver judged the conflict
+unresolvable, the branch is left intact (abort any rebase still in progress), report `landed=false`
+with HITL naming the reason, and land nothing. A red trunk costs the human more than an unlanded
+branch.
 
 Fast-forward from the primary checkout: `git -C <primary> merge --ff-only <branch>`. It must be a
 fast-forward — you just rebased, so a refusal means something moved underneath you. Re-check trunk and
@@ -77,5 +127,6 @@ after landing they're merged into trunk, which is what makes `git branch -d` saf
 final report.
 
 The report's **Branches ready to land** section becomes **Landed on trunk** — one line per issue with
-its commit SHA, the resulting trunk SHA, and what the rebase had to resolve. Say plainly how far ahead
+its commit SHA, the resulting trunk SHA, and every conflict the resolver settled with its
+trade-offs, so the human can check each dropped intent. Say plainly how far ahead
 of `origin` trunk now sits, since nothing was pushed.
