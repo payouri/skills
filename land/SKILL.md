@@ -63,7 +63,7 @@ does not — an epic's feature branch often exists only locally, and rebasing on
 lags it lands stale work.
 
 Use the base's **current** tip, never a recorded base: it moved while this branch was being built.
-Hand conflicts to `/resolving-merge-conflicts` — [Matt Pocock's skill](https://github.com/mattpocock/skills/blob/main/skills/engineering/resolving-merge-conflicts/SKILL.md),
+Hand conflicts to [`/resolving-merge-conflicts`](../resolving-merge-conflicts/SKILL.md),
 which traces each hunk back to the intent that produced it and always finishes the rebase rather
 than aborting it. If it is not installed, resolve to the same standard: preserve both intents where
 they fit, and invent no new behaviour.
