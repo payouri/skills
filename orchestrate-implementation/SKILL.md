@@ -88,27 +88,25 @@ Run Workflow A from [REFERENCE.md](REFERENCE.md) § Workflow A. It:
 
 ## 2. Act 2 — attack
 
-Read `adversarial-code-review`'s own `SKILL.md` — the sibling skill, at
-`../adversarial-code-review/SKILL.md` — and run its §1–§4 yourself against the assembled branch. It
-is user-invoked (`disable-model-invocation: true`), so it answers only to a person typing its name:
-act 2 is you executing its procedure and reading its rulebooks off disk, not a `/` call.
+Run the sibling `adversarial-code-review` (`../adversarial-code-review/SKILL.md`) in its
+caller-driven mode, against the assembled branch, from the run's worktree. It answers only to a
+person typing its name, so read the file and execute it here; its script runs as your `Workflow`
+call. Hand it:
 
-- **Fixed point**: the `baseSha` pinned in step 0 — not a branch name. `git diff <baseSha>...HEAD`
-  from the run's worktree is the epic's whole contribution and nothing else.
+- **Fixed point**: the `baseSha` pinned in step 0, not a branch name. `git diff <baseSha>...HEAD` is
+  the epic's whole contribution and nothing else.
 - **Foreign commits**: `git log --format=%H <baseSha>..HEAD` should hold exactly act 1's `landed`
-  SHAs. Anything else was written by another process. Name those SHAs in the review's inputs and in
-  the final report, so no finding raised against them is attributed to this epic — then **run the
-  review anyway**. `baseSha` pins the base against drift; it cannot stop a commit landing on the
-  feature branch, and halting here leaves the branch unreviewed on top of unexplained.
-- **Lenses**: all five — Bugs, Maintainability, Security, Standards, Spec. Pass them explicitly so
-  its §2 `AskUserQuestion` does not fire.
-- **Spec rulebook**: the **epic** — its body and acceptance criteria, fetched fresh from the tracker.
-  Its §3 would assemble a composite spec from every sub-issue; skip that here, because each
-  implementer's `/code-review` already graded its diff against its own sub-issue's ACs. Name the
-  sub-issues that did not land so the lens ignores the epic criteria only they would have met.
+  SHAs. Anything else was written by another process. Pass those SHAs, and name them in the final
+  report, so no finding raised against them is attributed to this epic. Then **run the review
+  anyway**. `baseSha` pins the base against drift, but it cannot stop a commit landing on the feature
+  branch, and halting here leaves the branch unreviewed as well as unexplained.
+- **Lenses**: all five — Bugs, Maintainability, Security, Standards, Spec.
+- **Spec rulebook**: the **epic**, its body and acceptance criteria fetched fresh from the tracker
+  (the string is in REFERENCE.md § Act 2). Each implementer's `/code-review` already graded its diff
+  against its own sub-issue's ACs. Name the sub-issues that did not land, so the lens ignores the
+  epic criteria only they would have met.
 
-Don't re-implement its attack/refute logic. Run its script, hold its per-lens verdicts, and carry the
-`REFUTED` ones through to the report's audit log.
+Its flat verdict list is Workflow B's `findings`, verbatim.
 
 ### Three spec checks, three altitudes
 

@@ -17,6 +17,27 @@ You are the orchestrator. You pin the diff, resolve the lenses, run the workflow
 verdicts into the report — you never review the code yourself. Reviewing here means spawning a lens,
 and a finding you produce yourself has no refuter.
 
+## When a caller drives it
+
+An orchestrator can run this review as one act of a larger run. It reads this file off disk, since
+the skill answers only to a person typing its name, and executes §1–§4 in its own session, where the
+`Workflow` tool is. The caller names: the **fixed point** as a SHA, the **lenses**, the **Spec
+rulebook** string when Spec is among them, and any **foreign commits** in the range that it did not
+write. Every step runs as written, except:
+
+- **§1**: take the fixed point from the caller; the `rev-parse` and non-empty `--stat` checks still
+  run. Append the foreign commits to the script's `diff.log`, marked as not under review, so no
+  attacker attributes their changes to the work being reviewed.
+- **§2**: take the caller's lenses and ask nothing.
+- **§3**: the caller's Spec rulebook replaces the resolution in REFERENCE.md, composite-spec rule
+  included. The caller knows which issues the code was already checked against.
+- **§5**: return the verdicts instead of the report: one flat list, each finding carrying its `lens`,
+  `verdict` and `verdictReason`, with `REFUTED` and `UNJUDGED` kept. The caller builds its own report
+  and needs the refuted log for its audit trail. What happens to survivors after that is the caller's
+  business; the lenses still never triage for fixability.
+
+**Done when** the caller holds every finding from every lens that ran, each with a verdict.
+
 ## 1. Pin the fixed point
 
 Whatever the user named is the fixed point — a SHA, branch, tag, `main`, `HEAD~5`. If they named

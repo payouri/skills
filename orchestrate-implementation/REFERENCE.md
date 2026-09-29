@@ -464,14 +464,8 @@ return { landed, hitl, failed, resolved, roundsUsed: round }
 
 ## Act 2 — the review, between the workflows
 
-Not a script, and not a `/` call — `adversarial-code-review` is user-invoked, so act 2 is you reading
-the sibling skill's `SKILL.md` and running its §1–§4 yourself, with:
-
-- **fixed point** `baseSha` — the SHA pinned in step 0, never a branch name — verified from `repoPath`
-  where `featureBranch` is checked out. Its §1 check is `git rev-parse <baseSha>` and
-  `git diff <baseSha>...HEAD --stat`;
-- **all five lenses** passed explicitly, so its lens-selection `AskUserQuestion` doesn't fire;
-- the **epic** as the Spec lens's rulebook, in place of the composite spec its §3 would assemble.
+Not a script, and not a `/` call. It is `adversarial-code-review` in its caller-driven mode, with
+the inputs [SKILL.md](SKILL.md) § 2 lists. The one piece this skill owns is the Spec rulebook.
 
 The Spec rulebook string, from the epic's body fetched fresh from the tracker:
 
@@ -492,8 +486,8 @@ Fetch the epic from the tracker; never substitute act 1's `summary` or `review` 
 the authors' account of their own work, agree with the code by construction, and are exactly what
 the lens exists to check.
 
-Keep its full output. Workflow B consumes the `CONFIRMED`/`PLAUSIBLE` findings; the `REFUTED` and
-`UNJUDGED` ones go straight to the final report.
+Pass its full flat list to Workflow B as `findings`. Workflow B repairs the `CONFIRMED` and
+`PLAUSIBLE` ones and tallies the rest.
 
 ---
 
