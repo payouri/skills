@@ -11,17 +11,28 @@ both:
   there is no pool to race: walk the branches one at a time, one sub-agent each, in the order they were
   produced. Skip the mutex — sequence is the lock. Everything else applies unchanged.
 
-Landing one branch by hand is [`land`](../land/SKILL.md) — same sequence, same rules, no fleet
-around it. This file is that act plus what concurrency demands.
+## Each landing is `/land`, driven by the fleet
 
-Three rules make either path safe. Each is the fix for a specific way landing corrupts trunk.
+The landing sequence itself — rebase onto trunk's current tip, re-run the gate on the rebased tip,
+`--ff-only`, close, dispose — is the sibling [`land`](../land/SKILL.md) skill. The landing sub-agent
+runs it in its **caller-driven mode** (its "When a caller drives it" section) with:
+
+- **branch** `afk/issue-<n>`, **worktree** the landing worktree below;
+- **base** trunk, local: earlier landings in this run put it ahead of `origin`;
+- **checkout** the primary checkout, where trunk is checked out;
+- **close** the issue on land. That is what releases its dependents: [SKILL.md](SKILL.md)'s
+  starvation rule leaves every dependent at `blocked_by > 0` until the blocker closes.
+
+This file adds only what the fleet needs around it: the lock, the landing worktree, and the resolver.
+Map `/land`'s outcomes back: `landed` is `landed=true`; `red`, `residue`, `targetBroken`, and an
+unresolvable conflict are `landed=false` with HITL naming the reason, the issue left open and
+assigned, exactly as in park mode.
 
 ## Serialize landing (in-run only)
 
-Two lanes fast-forwarding trunk concurrently is a lost-update race. Put the whole sequence — rebase →
-validate → `--ff-only` → comment → close → dispose — behind a mutex, so exactly one task is
-integrating at any moment. Lanes still implement and review concurrently; only integration is
-single-file.
+Two lanes fast-forwarding trunk concurrently is a lost-update race. Put the whole landing — the
+`/land` call, and the resolver when it needs one — behind a mutex, so exactly one task is integrating
+at any moment. Lanes still implement and review concurrently; only integration is single-file.
 
 A promise chain is enough, and it survives a stage that throws:
 
@@ -40,23 +51,22 @@ function withLandLock(fn) {
 Tell the landing agent it holds an exclusive lock and is the only agent allowed to touch trunk right
 now. Without that, an agent that finds trunk unexpectedly moved starts inventing recovery.
 
-## Rebase onto current trunk, then re-validate
+## Land from a landing worktree
 
-A task's claim-time base is stale by the time it lands, because earlier tasks in the same run already
-moved trunk. So rebase onto trunk's **current** tip, not the recorded base, and expect conflicts
-between tasks that touch the same surface.
+The reviewer already disposed of the issue's own worktree, and the primary checkout holds trunk. So
+the landing agent first creates one for the branch — `git worktree add ../.afk-worktrees/land-<n>
+afk/issue-<n>` — and hands it to `/land` as the worktree. A conflicted rebase then stops there, never
+in the checkout the fast-forward runs from, and `/land`'s dispose step removes it. On any outcome
+other than `landed`, remove it yourself once no rebase is in progress; the branch keeps the work.
 
-Rebase in a **landing worktree** for the branch (`git worktree add ../.afk-worktrees/land-<n>
-afk/issue-<n>`): the reviewer already disposed of the issue's own worktree, and the primary checkout
-holds trunk. A conflicted rebase then stops there, never in the checkout the fast-forward runs from.
-Dispose of the landing worktree once the branch has landed or the rebase is aborted.
+## A conflict goes to a resolver, not to HITL
 
-**A conflict goes to a resolver, not to HITL.** The landing agent stops with the rebase in progress,
-neither resolving nor aborting it, and reports the conflicted paths. A dedicated resolver agent then
-takes the worktree: Opus at `medium` effort, running the sibling
-[`resolving-merge-conflicts`](../resolving-merge-conflicts/SKILL.md) skill. In-run, the resolver runs
-inside the land lock, since trunk must not move while it works. The landing agent never edits a
-conflicted file: it has not read either side's intent, and a wrong guess there reaches trunk unseen.
+In caller-driven mode `/land` stops at a conflict with the rebase in progress and returns `conflict`
+with the conflicted paths and the pre-rebase SHA. A dedicated resolver agent then takes the landing
+worktree: Opus at `medium` effort, running the sibling
+[`resolving-merge-conflicts`](../resolving-merge-conflicts/SKILL.md) skill. The landing agent never
+edits a conflicted file: it has not read either side's intent, and a wrong guess there reaches trunk
+unseen.
 
 That skill assumes the operation must finish. Landing can escalate, so the resolver judges each hunk
 first. The conflict is **unresolvable** when any hunk meets one of these:
@@ -68,10 +78,10 @@ first. The conflict is **unresolvable** when any hunk meets one of these:
 - the repo's checks cannot go green on the resolved tree without inventing behaviour;
 - the hunk is security-sensitive or destructive code, where a wrong resolution would be silent.
 
-Unresolvable: `git rebase --abort`, report the hunk and the criterion it met. Otherwise the resolver
-carries the skill to its end (checks green, `GIT_EDITOR=true git rebase --continue`, still one commit,
-trade-off notes in its message) and returns the trade-offs. The landing agent then resumes from the
-gate below.
+Unresolvable: the resolver runs `git rebase --abort` and reports the hunk and the criterion it met;
+the task is `landed=false` with HITL. Otherwise it carries the skill to its end and returns the
+trade-offs, and a fresh `/land` call **resumes at its §4 with the pre-rebase SHA**, so a red gate
+still resets the branch to where the fleet left it rather than to the resolved tree.
 
 A resolver prompt, adapted from `orchestrate-implementation`'s:
 
@@ -96,37 +106,15 @@ const resolvePrompt = ({ number, title, worktreePath, conflictPaths }) =>
 // RESOLVE_SCHEMA: { verdict: 'resolved' | 'unresolvable', tradeoffs, checks, reason }
 ```
 
-Then re-run the repo's full validation gate **after** the rebase. This is the point of the exercise: a
-rebase onto another lane's work breaks code that passed in isolation, and only a post-rebase gate
-catches it. If the gate still fails after a genuine fix attempt, or the resolver judged the conflict
-unresolvable, the branch is left intact (abort any rebase still in progress), report `landed=false`
-with HITL naming the reason, and land nothing. A red trunk costs the human more than an unlanded
-branch.
-
-Fast-forward from the primary checkout: `git -C <primary> merge --ff-only <branch>`. It must be a
-fast-forward — you just rebased, so a refusal means something moved underneath you. Re-check trunk and
-redo the rebase rather than substituting a merge commit or a reset. Never push: the remote stays the
-human's, and a local trunk is cheap to reset if they dislike a landing.
-
-## Close on land, and only on land
-
-Once the work is on trunk, open is a lie. Closing is also what releases the dependents that
-[SKILL.md](SKILL.md)'s starvation rule warns about — landing without closing leaves every dependent
-issue at `blocked_by > 0` forever, so the round loop never discovers them and the run reports a dry
-frontier over work it dropped.
-
-Gate it on the fast-forward actually happening. A task that reported `landed=false` for any reason
-stays open and assigned, exactly as in park mode.
-
 ## What doesn't change
 
 Everything else in [SKILL.md](SKILL.md) holds. The reviewer still never integrates — landing is a
 separate stage after review, and a reviewer that rebases has raced the lock. Residue still becomes a
-`chore(wip)` commit rather than being discarded. The Sweep still runs. Branches still survive the run:
-after landing they're merged into trunk, which is what makes `git branch -d` safe to offer in the
-final report.
+`chore(wip)` commit rather than being discarded, so `/land` never meets any. The Sweep still runs.
+A landed branch is deleted by `/land`'s dispose step (`branch -d`, which refuses anything unmerged);
+a branch that did not land survives the run with its work on it.
 
 The report's **Branches ready to land** section becomes **Landed on trunk** — one line per issue with
 its commit SHA, the resulting trunk SHA, and every conflict the resolver settled with its
-trade-offs, so the human can check each dropped intent. Say plainly how far ahead
-of `origin` trunk now sits, since nothing was pushed.
+trade-offs, so the human can check each dropped intent. Say plainly how far ahead of `origin` trunk
+now sits, since nothing was pushed.

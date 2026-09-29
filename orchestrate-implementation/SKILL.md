@@ -79,10 +79,11 @@ Run Workflow A from [REFERENCE.md](REFERENCE.md) § Workflow A. It:
    end to end — including its `/code-review` step on its own diff, fixing every finding it can —
    then commits one squashed commit on its own `subtask-<n>` branch and **stops there**: it does not
    merge, does not close.
-3. Barriers, then integrates **serially**, one sub-task branch at a time: rebase in the sub-task's
-   worktree, hand any conflict to the resolver, `--ff-only` merge onto the feature branch, comment and
-   close the issue, remove the worktree. Serial because N agents racing one branch ref is how you get
-   lost updates and phantom conflicts.
+3. Barriers, then integrates **serially**, one sub-task branch at a time, each through the sibling
+   [`land`](../land/SKILL.md) skill in its caller-driven mode: rebase in the sub-task's worktree,
+   hand any conflict to the resolver, re-run the gate on the rebased tip, `--ff-only` merge onto the
+   feature branch from the run's worktree, comment and close the issue, dispose. Serial because N
+   agents racing one branch ref is how you get lost updates and phantom conflicts.
 4. Loops rounds of discovery until no eligible sub-tasks remain (landing one can unblock another).
 
 ## 2. Act 2 — attack
@@ -186,8 +187,9 @@ reads as in-progress and gets skipped by later rounds on the assignee alone.
   to interaction defects anyway.
 - **One worktree per sub-task and per fix group**, removed once its branch has landed. Never shared
   between two units of work running concurrently.
-- **Only the integrator writes to the feature branch**, and only serially, in the run's own worktree.
-  Rebase, then `--ff-only`.
+- **Only the integrator writes to the feature branch**, and only serially, in the run's own worktree,
+  through `/land`: rebase, gate, then `--ff-only`. A red gate on the rebased tip resets the branch
+  and stalls the unit rather than landing it.
 - **The integrator verifies HEAD, not the branch's existence.** `git merge` lands on HEAD, so
   `rev-parse --verify <featureBranch>` passes for a branch that exists but is checked out nowhere — a
   guard that reads as safety while measuring nothing that constrains the merge. `rev-parse

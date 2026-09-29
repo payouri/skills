@@ -7,9 +7,9 @@ Two scripts, run in that order with act 2 — `adversarial-code-review` — betw
 - **Workflow B — repair**: triage → fix → serial integrate → discrepancy check → the same three for
   the gaps → epic comment.
 
-Both integrate through the same **serial integration with a resolver**: each unit rebases in its own
-worktree, a conflict goes to an Opus resolver running `resolving-merge-conflicts`, and only an
-unresolvable verdict stalls the unit.
+Both integrate through the same **serial integration with a resolver**: each unit lands through
+`/land` in its caller-driven mode, rebasing in its own worktree; a conflict goes to an Opus resolver
+running `resolving-merge-conflicts`, and only an unresolvable verdict stalls the unit.
 
 Contents: Shared preamble · Workflow A — build · Act 2 — the review, between the workflows ·
 Workflow B — repair · Resuming after a partial failure · Notes on the design choices.
@@ -138,13 +138,14 @@ const IMPLEMENT_SCHEMA = {
   required: ['worktreePath', 'branch', 'commitSha', 'summary', 'review'],
 }
 
-// One integrator call per unit. "conflict" leaves the rebase IN PROGRESS for the resolver.
+// One /land call per unit, in its caller-driven mode. "conflict" leaves the rebase IN PROGRESS for the resolver.
 const INTEGRATE_SCHEMA = {
   type: 'object',
   properties: {
-    status: { type: 'string', enum: ['landed', 'conflict', 'targetBroken', 'failed'] },
+    status: { type: 'string', enum: ['landed', 'conflict', 'targetBroken', 'red', 'residue', 'failed'] },
     commitSha: { type: 'string' },
     conflictPaths: { type: 'array', items: { type: 'string' } },
+    preRebaseSha: { type: 'string', description: 'on conflict: the branch tip before the rebase, to resume with' },
     reason: { type: 'string' },
   },
   required: ['status'],
@@ -380,26 +381,24 @@ while (round < MAX_ROUNDS) {
   // loop may dereference an unchecked value: it runs outside pool()'s containment, so a TypeError
   // aborts the whole run — including work already merged.
   phase('Integrate')
-  const integratePrompt = (r) =>
-    `You integrate ONE sub-task branch onto ${featureBranch}. The run's worktree is ${repoPath}, where ` +
-    `${featureBranch} is checked out; the sub-task's worktree is ${r.worktreePath}, branch ${r.branch}.\n\n` +
-    `1. Re-verify the merge target TWICE. First that it exists: git -C ${repoPath} rev-parse --verify ` +
-    `${featureBranch}. Then — the one that matters — that it is the branch actually CHECKED OUT there: ` +
-    `git -C ${repoPath} rev-parse --abbrev-ref HEAD must print exactly "${featureBranch}". Existence is ` +
-    `not enough: "git merge" lands on whatever HEAD points at, so a branch that exists but is checked out ` +
-    `nowhere means your merge silently lands this work on a DIFFERENT branch. The ONLY ` +
-    `valid target is the exact branch "${featureBranch}" — it is never ${PROTECTED_BRANCHES.join('/')} ` +
-    `and you must never substitute one of those or invent a different name, even as a fallback, and you ` +
-    `must never run "git checkout" to make HEAD match. If it is missing, or HEAD is anything else, ` +
-    `return status="targetBroken" and touch nothing.\n` +
-    `2. In the sub-task's worktree: git -C ${r.worktreePath} rebase ${featureBranch}. The branch holds ` +
-    `one squashed commit; keep it one. A no-op rebase is fine — the branch already sits on the tip.\n` +
-    `3. On ANY conflict: STOP with the rebase left in progress — neither resolve it nor abort it. Return ` +
-    `status="conflict" with the conflicted paths. A dedicated resolver takes it from there.\n` +
-    `4. On a clean rebase: git -C ${repoPath} merge --ff-only ${r.branch}. Then comment on issue ` +
-    `#${r.number} with the commit link and the summary below, close it, and remove the worktree ` +
-    `(git worktree remove ${r.worktreePath} --force). Return status="landed" with the resulting SHA.\n\n` +
-    `Never push and never open a PR.\n\nsummary: ${r.summary}\n/code-review: ${r.review}`
+  const integratePrompt = (r, resumeSha) =>
+    `Land ONE sub-task branch onto ${featureBranch} with the land skill, in its caller-driven mode ` +
+    `(its "When a caller drives it" section) — invoke /land; if it is not invocable in this session, ` +
+    `read its SKILL.md and follow it exactly. You are the only agent writing to ${featureBranch} right now.\n\n` +
+    `- branch: ${r.branch}\n- worktree: ${r.worktreePath}\n- base: ${featureBranch} (local; rebase onto ` +
+    `it, never onto origin)\n- checkout: ${repoPath} — where ${featureBranch} is checked out. It is not ` +
+    `the primary clone; fast-forward HERE and nowhere else.\n- issue: #${r.number} — CLOSE it on land, ` +
+    `even though the base is not trunk: this tracker unblocks dependents on close. Comment first with the ` +
+    `commit link and the summary below.\n\n` +
+    (resumeSha
+      ? `A resolver already finished this branch's conflicted rebase. RESUME at the skill's §4 with ` +
+        `pre-rebase SHA ${resumeSha}.\n\n`
+      : '') +
+    `The ONLY valid base is the exact branch "${featureBranch}" — never ${PROTECTED_BRANCHES.join('/')}, ` +
+    `never an invented fallback, never a "git checkout" to make HEAD match. Map the skill's outcome to ` +
+    `status: landed (with the base's new tip as commitSha), conflict (with conflictPaths and preRebaseSha ` +
+    `— leave the rebase in progress for the resolver), targetBroken, red, or residue (with what failed ` +
+    `as reason). Never push and never open a PR.\n\nsummary: ${r.summary}\n/code-review: ${r.review}`
   const stall = (r, reason) =>
     tryAgent(
       `Sub-task #${r.number} in ${repo} did not land on ${featureBranch}: ${reason}\n\n` +
@@ -423,7 +422,7 @@ while (round < MAX_ROUNDS) {
       )
       outcome =
         resolution?.verdict === 'resolved'
-          ? await tryAgent(integratePrompt(r), {
+          ? await tryAgent(integratePrompt(r, first.preRebaseSha), {
               phase: 'Integrate', schema: INTEGRATE_SCHEMA, label: `integrate:${r.number}:resolved`, model: 'sonnet',
             })
           : { status: 'unresolvable', reason: resolution?.reason ?? 'the resolver agent died before a verdict' }
@@ -450,7 +449,7 @@ while (round < MAX_ROUNDS) {
     const reason =
       outcome?.status === 'unresolvable'
         ? `conflict judged unresolvable — ${outcome.reason}`
-        : `integration ${outcome ? `failed: ${outcome.reason ?? 'no reason given'}` : 'agent died'} — commit ${r.commitSha} is safe on branch ${r.branch}`
+        : `integration ${outcome ? `${outcome.status}: ${outcome.reason ?? 'no reason given'}` : 'agent died'} — commit ${r.commitSha} is safe on branch ${r.branch}`
     await stall(r, reason)
     hitl.push({ number: r.number, title: r.title, reason })
   }
@@ -593,13 +592,14 @@ const FIX_SCHEMA = {
   required: ['branch', 'fixed', 'skipped', 'hitl'],
 }
 
-// One integrator call per fix branch. "conflict" leaves the rebase IN PROGRESS for the resolver.
+// One /land call per fix branch, in its caller-driven mode. "conflict" leaves the rebase IN PROGRESS for the resolver.
 const INTEGRATE_SCHEMA = {
   type: 'object',
   properties: {
-    status: { type: 'string', enum: ['landed', 'empty', 'conflict', 'targetBroken', 'failed'] },
+    status: { type: 'string', enum: ['landed', 'empty', 'conflict', 'targetBroken', 'red', 'residue', 'failed'] },
     commitSha: { type: 'string' },
     conflictPaths: { type: 'array', items: { type: 'string' } },
+    preRebaseSha: { type: 'string', description: 'on conflict: the branch tip before the rebase, to resume with' },
     reason: { type: 'string' },
   },
   required: ['status'],
@@ -805,25 +805,26 @@ async function repairRound(items, cfg) {
   })
 
   phase(cfg.phases.integrate)
-  const integratePrompt = (r) =>
-    `You integrate ONE fix branch onto ${featureBranch}. The run's worktree is ${repoPath}, where ` +
-    `${featureBranch} is checked out; the fix's worktree is ${r.worktreePath}, branch ${r.branch}, which ` +
-    `claims to fix: ${(r.fixed ?? []).join(', ') || 'nothing'}.\n\n` +
-    `1. Re-verify the target TWICE: git -C ${repoPath} rev-parse --verify ${featureBranch} for existence, ` +
-    `then git -C ${repoPath} rev-parse --abbrev-ref HEAD, which must print exactly "${featureBranch}". ` +
-    `"git merge" lands on HEAD, so a branch that exists but is checked out nowhere means your merge ` +
-    `silently lands on a DIFFERENT branch. The ONLY valid ` +
-    `target is that exact branch — never ${PROTECTED_BRANCHES.join('/')}, never an invented fallback, and ` +
-    `never a "git checkout" to make HEAD match. If it is missing, or HEAD is anything else, return ` +
-    `status="targetBroken" and touch nothing.\n` +
-    `2. If the fixed list is empty and the branch's commit is unchanged from ${featureBranch}: remove the ` +
-    `worktree (git worktree remove ${r.worktreePath} --force) and return status="empty".\n` +
-    `3. In the fix's worktree: git -C ${r.worktreePath} rebase ${featureBranch}, keeping one commit. On ANY ` +
-    `conflict: STOP with the rebase left in progress — neither resolve it nor abort it — and return ` +
-    `status="conflict" with the conflicted paths. A dedicated resolver takes it from there.\n` +
-    `4. On a clean rebase: git -C ${repoPath} merge --ff-only ${r.branch}, then remove the worktree ` +
-    `(git worktree remove ${r.worktreePath} --force), and return status="landed" with the resulting SHA.\n\n` +
-    `Never push and never open a PR.`
+  const integratePrompt = (r, resumeSha) =>
+    `Land ONE fix branch onto ${featureBranch} with the land skill, in its caller-driven mode (its ` +
+    `"When a caller drives it" section) — invoke /land; if it is not invocable in this session, read its ` +
+    `SKILL.md and follow it exactly. You are the only agent writing to ${featureBranch} right now. The ` +
+    `branch claims to fix: ${(r.fixed ?? []).join(', ') || 'nothing'}.\n\n` +
+    `- branch: ${r.branch}\n- worktree: ${r.worktreePath}\n- base: ${featureBranch} (local; rebase onto ` +
+    `it, never onto origin)\n- checkout: ${repoPath} — where ${featureBranch} is checked out. It is not ` +
+    `the primary clone; fast-forward HERE and nowhere else.\n- issue: none.\n\n` +
+    `First, before the skill: if the fixed list is empty and the branch's commit is unchanged from ` +
+    `${featureBranch}, remove the worktree (git worktree remove ${r.worktreePath} --force), delete the ` +
+    `branch, and return status="empty".\n\n` +
+    (resumeSha
+      ? `A resolver already finished this branch's conflicted rebase. RESUME at the skill's §4 with ` +
+        `pre-rebase SHA ${resumeSha}.\n\n`
+      : '') +
+    `The ONLY valid base is the exact branch "${featureBranch}" — never ${PROTECTED_BRANCHES.join('/')}, ` +
+    `never an invented fallback, never a "git checkout" to make HEAD match. Map the skill's outcome to ` +
+    `status: landed (with the base's new tip as commitSha), conflict (with conflictPaths and preRebaseSha ` +
+    `— leave the rebase in progress for the resolver), targetBroken, red, or residue (with what failed ` +
+    `as reason). Never push and never open a PR.`
   const opts = (r, suffix = '') => ({
     phase: cfg.phases.integrate, schema: INTEGRATE_SCHEMA, label: `integrate:${r.slug}${suffix}`, model: 'sonnet',
   })
@@ -839,7 +840,7 @@ async function repairRound(items, cfg) {
       )
       outcome =
         resolution?.verdict === 'resolved'
-          ? await tryAgent(integratePrompt(r), opts(r, ':resolved'))
+          ? await tryAgent(integratePrompt(r, first.preRebaseSha), opts(r, ':resolved'))
           : { status: 'unresolvable', reason: resolution?.reason ?? 'the resolver agent died before a verdict' }
     }
 
@@ -863,7 +864,7 @@ async function repairRound(items, cfg) {
       key: r.key,
       file: r.file,
       ids: r.fixed,
-      reason: `integration ${outcome ? `failed: ${outcome.reason ?? 'no reason given'}` : 'agent died'} — the fix commit ${r.commitSha} is safe on branch ${r.branch}; land it by hand`,
+      reason: `integration ${outcome ? `${outcome.status}: ${outcome.reason ?? 'no reason given'}` : 'agent died'} — the fix commit ${r.commitSha} is safe on branch ${r.branch}; land it by hand`,
     })
   }
   return out
@@ -1205,6 +1206,15 @@ hand the same findings to fixers again.
   resolution needing new behaviour, checks that cannot go green, or a hunk in security-sensitive code.
   Resolved trade-offs surface in the epic comment, so a dropped intent is something the merger reads,
   not something they discover.
+- **Each landing is `/land`, driven by the integrator.** The landing sequence (rebase onto the base's
+  current tip, re-run the gate, fast-forward, close, dispose) lives in one skill, and both this skill
+  and `orchestrate-backlog` call it rather than restating it. Its caller-driven mode is what makes that
+  safe here: the caller names the checkout to fast-forward from, because the feature branch lives in
+  the run's worktree rather than the primary clone. The base is local, because the feature branch
+  exists nowhere else. The issue closes on land even though the base is not trunk, because Discover
+  unblocks dependents on close. A conflict comes back unresolved, so the resolver split survives. It
+  also closed a gap: an earlier integrator fast-forwarded without re-running the gate, so a rebase
+  that broke code between two sub-tasks could land without the gate ever running on it.
 - **Grouping fixes by file is the concurrency unit.** Two fixers editing the same file in different
   worktrees produce two commits that conflict at integration, and the second one costs a resolver
   run for no reason but scheduling. Grouping by file makes those conflicts impossible by

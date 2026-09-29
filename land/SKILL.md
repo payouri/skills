@@ -16,9 +16,37 @@ either way; the two places the distinction bites are called out where they bite.
 Nothing here touches the remote until the last step asks. The base stays local until the human says
 otherwise, and a local base is cheap to reset if they dislike a landing.
 
-For the fleet version of this act — many branches landing in one run, behind a mutex — see
-[orchestrate-backlog/LANDING.md](../orchestrate-backlog/LANDING.md). The rules below are the same
-rules; that file adds only what concurrency demands.
+The fleets call this skill for every landing: [orchestrate-backlog](../orchestrate-backlog/LANDING.md)
+onto trunk, behind a mutex, and [orchestrate-implementation](../orchestrate-implementation/SKILL.md)
+onto an epic's feature branch. Both drive it through the caller-driven mode below and keep the
+conflict resolver on their side.
+
+## When a caller drives it
+
+An orchestrator's sub-agent can run this skill with no human in the loop. The caller then names:
+the **branch**, its **worktree**, the **base**, the **checkout** where the base is checked out (the
+one to fast-forward from, which may not be the primary), whether to **close** the issue (and the
+comment to leave), or that there is no issue. Wherever a step says `<primary>`, use the checkout.
+Every step runs as written, except:
+
+- **§1**: take the four names from the caller and say nothing back. Before any git write, verify the
+  checkout: `git -C <checkout> rev-parse --abbrev-ref HEAD` must print exactly the base. Anything else
+  stops the landing as `targetBroken` — never `checkout` to make it match, never substitute a
+  similar-looking branch.
+- **§2**: residue stops the landing as `residue`, naming the files. Nobody is there to decide what
+  to drop, so drop nothing.
+- **§3**: rebase onto the **local** base. The caller owns it, and it may be ahead of `origin` with
+  work landed earlier in the same run. On a conflict, **stop with the rebase in progress**: neither
+  resolve it nor abort it. Return `conflict` with the conflicted paths and the pre-rebase SHA. The
+  caller decides who resolves it, and re-invokes with that SHA to resume at §4 once the rebase has
+  finished.
+- **§4**: a red gate returns `red` with what failed, after the reset.
+- **§6**: close or comment exactly as the caller said. A caller that closes on a non-trunk base does
+  so on purpose (its tracker unblocks dependents on close).
+- **§8**: never push and never ask. Return `landed` with the base's new tip.
+
+**Done when** the caller has one outcome: `landed`, `conflict`, `red`, `residue`, or `targetBroken`,
+each with the SHA and paths that go with it.
 
 ## 1. Name the landing
 
