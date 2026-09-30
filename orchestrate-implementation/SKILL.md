@@ -75,10 +75,10 @@ Run Workflow A from [REFERENCE.md](REFERENCE.md) § Workflow A. It:
    radius from its issue text (touches `core` public API, `unsafe`, an ADR-covered area, or a wide
    file footprint → `standard`/Sonnet; a narrow, low-risk, well-specified change → `simple`/Haiku).
 2. Runs **claim → implement** in a pool of `maxParallel` lanes (default 4), so at most that many
-   sub-tasks are in flight and a lane refills as one finishes. The implementer runs `/implement`
-   end to end — including its `/code-review` step on its own diff, fixing every finding it can —
-   then commits one squashed commit on its own `subtask-<n>` branch and **stops there**: it does not
-   merge, does not close.
+   sub-tasks are in flight and a lane refills as one finishes. The implementer runs `/implement` in
+   its caller-driven mode, end to end — including its `/code-review` step on its own diff, fixing
+   every finding it can — then commits one squashed commit on its own `subtask-<n>` branch and
+   **stops there**: it does not merge, does not close.
 3. Barriers, then integrates **serially**, one sub-task branch at a time, each through the sibling
    [`land`](../land/SKILL.md) skill in its caller-driven mode: rebase in the sub-task's worktree,
    hand any conflict to the resolver, re-run the gate on the rebased tip, `--ff-only` merge onto the

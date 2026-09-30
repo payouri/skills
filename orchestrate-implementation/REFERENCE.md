@@ -332,16 +332,18 @@ while (round < MAX_ROUNDS) {
       throw new Error(`claim failed for #${task.number}: ${claim.reason ?? 'unknown reason'} — skipping implement`)
     }
     const impl = await tryAgent(
-      `In the worktree at ${claim.worktreePath} (branch ${claim.branch}), invoke /implement for ` +
-        `sub-task #${task.number}: ${task.title}\n\n${task.body}\n\n` +
-        `Run /implement end to end, INCLUDING its /code-review step on your diff against ${featureBranch}: ` +
-        `its Spec axis grades you against this sub-issue's acceptance criteria. Fix every finding you can ` +
-        `before you commit, and report any you leave, with why. Do NOT invoke /adversarial-code-review — ` +
+      `Implement ONE sub-task with the implement skill, in its caller-driven mode (its "When a caller ` +
+        `drives it" section). It answers only to a person typing its name, so read ` +
+        `~/.claude/skills/implement/SKILL.md and follow it exactly.\n\n` +
+        `- worktree: ${claim.worktreePath}\n- branch: ${claim.branch}\n` +
+        `- spec: sub-task #${task.number}: ${task.title}\n\n${task.body}\n\n` +
+        `- §3 review: ON, /code-review against ${featureBranch}. Its Spec axis grades you against this ` +
+        `sub-issue's acceptance criteria.\n\n` +
+        `Do NOT invoke /adversarial-code-review — ` +
         `the whole feature branch is red-teamed once, later, by a fleet that did not write any of it. ` +
         `Do NOT merge anything, do NOT touch ${featureBranch}, and do NOT close or comment on the issue — ` +
         `a serial integrator does all of that after you finish. ` +
-        `When done, squash your work into ONE commit on ${claim.branch} and return its SHA, a short ` +
-        `summary of what you built and the decisions behind it, and what /code-review found.`,
+        `Return what the skill's "Done when" names: the commit SHA, the summary, and the review.`,
       {
         phase: 'Implement',
         schema: IMPLEMENT_SCHEMA,

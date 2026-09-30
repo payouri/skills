@@ -239,13 +239,16 @@ while (round < MAX_ROUNDS) {
     worktrees.push({ number: task.number, path: claim.worktreePath, branch: claim.branch, baseSha: claim.baseSha })
 
     const impl = await tryAgent(
-      `In the worktree at ${claim.worktreePath} (branch ${claim.branch}), invoke /implement for ` +
-        `issue #${task.number}: ${task.title}\n\n${task.body}\n\n` +
-        `Work ONLY inside that worktree — never touch the primary checkout or another worktree. ` +
-        `Do NOT invoke /code-review yourself; a separate reviewer agent handles that. Do NOT merge, ` +
-        `rebase onto trunk, push, or open a PR — your branch is the deliverable and integration is a human ` +
-        `step. If /implement or /handoff is not invocable as a skill in this session, read its SKILL.md and ` +
-        `follow it directly rather than improvising.\n\n` +
+      `Implement ONE issue with the implement skill, in its caller-driven mode (its "When a caller ` +
+        `drives it" section). It answers only to a person typing its name, so read ` +
+        `~/.claude/skills/implement/SKILL.md and follow it exactly.\n\n` +
+        `- worktree: ${claim.worktreePath}\n- branch: ${claim.branch}\n` +
+        `- spec: issue #${task.number}: ${task.title}\n\n${task.body}\n\n` +
+        `- §3 review: OFF. A separate reviewer agent handles it.\n` +
+        `- issue reference: "Refs #${task.number}" (see below).\n\n` +
+        `Never touch the primary checkout or another worktree. Integration is a human step. If /handoff ` +
+        `is not invocable as a skill in this session, read its SKILL.md and follow it directly rather ` +
+        `than improvising.\n\n` +
         `The worktree may ALREADY hold uncommitted changes and a residual commit, from an earlier ` +
         `implementer that was killed mid-run and whose work was preserved so nothing was lost. Do not ` +
         `trust it and do not assume it is finished: read the diff against ${claim.baseSha} first, keep what ` +

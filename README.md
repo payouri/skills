@@ -9,12 +9,15 @@ A collection of agent skills.
 - [adversarial-code-review](adversarial-code-review/SKILL.md) — Red-team a diff one lens at a time (Bugs, Maintainability, Security, Standards, Spec), then refute every finding before it reaches you. Ships its own `rulebooks/`.
 - [land](land/SKILL.md) — Land one finished branch onto its base branch (trunk by default, an epic's feature branch on request): rebase onto the base's current tip, re-run the gate, fast-forward the base, close the issue, and dispose of the branch and its worktree. The single-branch version of the act `orchestrate-backlog` performs in bulk.
 - [resolving-merge-conflicts](resolving-merge-conflicts/SKILL.md) — Resolve an in-progress merge or rebase hunk by hunk from each side's primary sources, run the repo's checks, and finish with a commit. Reproduced from [Matt Pocock's skill](https://github.com/mattpocock/skills) (MIT) after it was deprecated upstream.
+- [implement](implement/SKILL.md) — Implement a piece of work from a spec or tickets, then review and commit it, with a caller-driven mode the two orchestrators run per unit of work. Reproduced from [Matt Pocock's skill](https://github.com/mattpocock/skills) (MIT), since upstream answers only to a person typing its name.
 - [reconcile](reconcile/SKILL.md) — Reconcile one GitHub or ClickUp issue against the code and the tracker: a verdict with evidence per claim, then a proposed body rewrite or close (done / superseded / won't do) applied on your go-ahead.
 - [research-dossier](research-dossier/SKILL.md) — Compile any topic into an evidence-graded dossier (guide, rulebook, sources) filed under one directory of the research repo and summarised in its README.
 - [craft-variants](craft-variants/SKILL.md) — Generate several radically different, high-craft UI directions on one route, switchable live in the browser, then fold the winner up to production quality.
 - [ui-grill](ui-grill/SKILL.md) — Grill the user relentlessly about a frontend/UI need until every design decision is crisp, then produce a confirmed design brief. Self-contained fusion of `grilling`'s interrogation discipline and `impeccable shape`'s UI-discovery structure.
 
 The two orchestrators are siblings and share their failure-handling design — read both before changing either.
+
+Both orchestrators run `implement` per unit of work in its caller-driven mode; link it with them.
 
 `land` hands rebase conflicts to `resolving-merge-conflicts`; link both.
 
@@ -31,6 +34,7 @@ ln -s "$PWD/orchestrate-implementation" ~/.claude/skills/orchestrate-implementat
 ln -s "$PWD/orchestrate-backlog"        ~/.claude/skills/orchestrate-backlog
 ln -s "$PWD/adversarial-code-review"    ~/.claude/skills/adversarial-code-review
 ln -s "$PWD/research-dossier"           ~/.claude/skills/research-dossier
+ln -s "$PWD/implement"                  ~/.claude/skills/implement
 ln -s "$PWD/land"                       ~/.claude/skills/land
 ln -s "$PWD/reconcile"                  ~/.claude/skills/reconcile
 ln -s "$PWD/resolving-merge-conflicts"  ~/.claude/skills/resolving-merge-conflicts
