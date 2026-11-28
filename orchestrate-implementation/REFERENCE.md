@@ -90,6 +90,7 @@ export const meta = {
     { title: 'Implement' },
     { title: 'Integrate' },
     { title: 'Resolve', model: 'opus' },
+    { title: 'Final gate' },
   ],
 }
 
@@ -134,8 +135,21 @@ const IMPLEMENT_SCHEMA = {
     commitSha: { type: 'string' },
     summary: { type: 'string', description: 'what was built and the key decisions — becomes the issue-close comment' },
     review: { type: 'string', description: 'what /code-review found, what you fixed, and anything you left with why' },
+    gateGreenSha: { type: 'string', description: "the commit the repo's full gate last ran green on; omit if it never did" },
   },
   required: ['worktreePath', 'branch', 'commitSha', 'summary', 'review'],
+}
+
+// The full gate on the assembled branch, after the last landing. Read-only.
+const FINAL_GATE_SCHEMA = {
+  type: 'object',
+  properties: {
+    status: { type: 'string', enum: ['green', 'red'] },
+    sha: { type: 'string' },
+    layers: { type: 'array', items: { type: 'string' } },
+    reason: { type: 'string', description: 'on red: what failed' },
+  },
+  required: ['status', 'sha'],
 }
 
 // One /land call per unit, in its caller-driven mode. "conflict" leaves the rebase IN PROGRESS for the resolver.
@@ -146,6 +160,8 @@ const INTEGRATE_SCHEMA = {
     commitSha: { type: 'string' },
     conflictPaths: { type: 'array', items: { type: 'string' } },
     preRebaseSha: { type: 'string', description: 'on conflict: the branch tip before the rebase, to resume with' },
+    gate: { type: 'string', enum: ['none', 'scoped', 'full'], description: "on landed: the rung /land's §4 ran" },
+    owedLayers: { type: 'array', items: { type: 'string' }, description: 'on landed: extra layers it left to the final gate' },
     reason: { type: 'string' },
   },
   required: ['status'],
@@ -343,7 +359,9 @@ while (round < MAX_ROUNDS) {
         `the whole feature branch is red-teamed once, later, by a fleet that did not write any of it. ` +
         `Do NOT merge anything, do NOT touch ${featureBranch}, and do NOT close or comment on the issue — ` +
         `a serial integrator does all of that after you finish. ` +
-        `Return what the skill's "Done when" names: the commit SHA, the summary, and the review.`,
+        `Return what the skill's "Done when" names: the commit SHA, the summary, and the review. Also ` +
+        `return gateGreenSha: the commit the repo's full gate (the one its docs run before calling work ` +
+        `done) last exited 0 on, read from its exit status, never from piped output. Omit it if it never did.`,
       {
         phase: 'Implement',
         schema: IMPLEMENT_SCHEMA,
@@ -395,12 +413,16 @@ while (round < MAX_ROUNDS) {
     (resumeSha
       ? `A resolver already finished this branch's conflicted rebase. RESUME at the skill's §4 with ` +
         `pre-rebase SHA ${resumeSha}.\n\n`
-      : '') +
+      : r.gateGreenSha
+        ? `- greenSha: ${r.gateGreenSha} — the implementer's last green full gate.\n`
+        : '') +
+    `- fullGateOwed: true — this run gates ${featureBranch} in full, every layer included, once all ` +
+    `sub-tasks have landed.\n\n` +
     `The ONLY valid base is the exact branch "${featureBranch}" — never ${PROTECTED_BRANCHES.join('/')}, ` +
     `never an invented fallback, never a "git checkout" to make HEAD match. Map the skill's outcome to ` +
-    `status: landed (with the base's new tip as commitSha), conflict (with conflictPaths and preRebaseSha ` +
-    `— leave the rebase in progress for the resolver), targetBroken, red, or residue (with what failed ` +
-    `as reason). Never push and never open a PR.\n\nsummary: ${r.summary}\n/code-review: ${r.review}`
+    `status: landed (with the base's new tip as commitSha, the gate rung, and owedLayers), conflict (with ` +
+    `conflictPaths and preRebaseSha — leave the rebase in progress for the resolver), targetBroken, red, ` +
+    `or residue (with what failed as reason). Never push and never open a PR.\n\nsummary: ${r.summary}\n/code-review: ${r.review}`
   const stall = (r, reason) =>
     tryAgent(
       `Sub-task #${r.number} in ${repo} did not land on ${featureBranch}: ${reason}\n\n` +
@@ -437,6 +459,8 @@ while (round < MAX_ROUNDS) {
         summary: r.summary,
         commitSha: outcome.commitSha,
         model: r.estimatedComplexity === 'simple' ? 'haiku' : 'sonnet',
+        gate: outcome.gate ?? 'full',
+        owedLayers: outcome.owedLayers ?? [],
       })
       if (resolution) resolved.push({ number: r.number, title: r.title, tradeoffs: resolution.tradeoffs ?? 'none' })
       continue
@@ -459,7 +483,27 @@ while (round < MAX_ROUNDS) {
 
 if (round === MAX_ROUNDS) log(`Hit the ${MAX_ROUNDS}-round safety cap — some sub-tasks may remain undiscovered.`)
 
-return { landed, hitl, failed, resolved, roundsUsed: round }
+// The full gate every integrator was told it owed (fullGateOwed): once, on the assembled branch, with
+// every extra layer the repo's docs attach to the epic's diff. Scoped landings borrowed against it.
+let finalGate = { status: 'skipped', reason: 'nothing landed' }
+if (landed.length) {
+  phase('Final gate')
+  const owed = [...new Set(landed.flatMap((l) => l.owedLayers ?? []))]
+  finalGate =
+    (await tryAgent(
+      `Run the full validation gate of the repo at ${repoPath}, on the tip of ${featureBranch} as it ` +
+        `stands. Read the land skill's GATE.md (~/.claude/skills/land/GATE.md) to find the gate and the ` +
+        `repo's rule for extra layers, then run the full gate plus every layer that rule attaches to the ` +
+        `files in git diff ${baseSha}...HEAD` +
+        (owed.length ? `, at least these, which earlier landings deferred: ${owed.join(', ')}` : '') +
+        `. Read each run's exit status, never piped output. Change nothing: no fix, no commit, no checkout, ` +
+        `no reset. Return status green or red, the SHA you gated, the layers you ran, and on red what failed.`,
+      { phase: 'Final gate', schema: FINAL_GATE_SCHEMA, label: 'final-gate', model: 'sonnet' }
+    )) ?? { status: 'died', reason: 'the final-gate agent died after retries' }
+  if (finalGate.status !== 'green') log(`Final gate on ${featureBranch}: ${finalGate.status} — ${finalGate.reason ?? ''}`)
+}
+
+return { landed, hitl, failed, resolved, finalGate, roundsUsed: round }
 ```
 
 ---
@@ -513,7 +557,7 @@ Pass its full flat list to Workflow B as `findings`. Workflow B repairs the `CON
       "verdictReason": "…"
     }
   ],
-  "build": { "landed": [], "hitl": [], "failed": [], "roundsUsed": 2 }
+  "build": { "landed": [], "hitl": [], "failed": [], "finalGate": { "status": "green", "sha": "…" }, "roundsUsed": 2 }
 }
 ```
 
@@ -570,6 +614,7 @@ const FIX_SCHEMA = {
     branch: { type: 'string' },
     worktreePath: { type: 'string' },
     commitSha: { type: 'string' },
+    gateGreenSha: { type: 'string', description: "the commit the repo's full gate last ran green on; omit if it never did" },
     fixed: { type: 'array', items: { type: 'string' }, description: 'item ids actually fixed' },
     skipped: {
       type: 'array',
@@ -596,6 +641,8 @@ const INTEGRATE_SCHEMA = {
     commitSha: { type: 'string' },
     conflictPaths: { type: 'array', items: { type: 'string' } },
     preRebaseSha: { type: 'string', description: 'on conflict: the branch tip before the rebase, to resume with' },
+    gate: { type: 'string', enum: ['none', 'scoped', 'full'], description: "on landed: the rung /land's §4 ran" },
+    owedLayers: { type: 'array', items: { type: 'string' }, description: 'on landed: extra layers it left to the final gate' },
     reason: { type: 'string' },
   },
   required: ['status'],
@@ -782,7 +829,9 @@ async function repairRound(items, cfg) {
         `${cfg.method} If a fix needs an irreversible or high-blast-radius action, or would require ` +
         `redesigning something the epic did not ask you to redesign, skip it and set hitl.triggered=true.\n\n` +
         `When done, squash to ONE commit on ${g.slug}, run whatever test/lint command the repo documents, ` +
-        `and return the SHA, the ids you fixed, and the ids you skipped with reasons.`,
+        `and return the SHA, the ids you fixed, and the ids you skipped with reasons. If what you ran was ` +
+        `the repo's full gate and it exited 0, return that commit as gateGreenSha; read the exit status, ` +
+        `never piped output.`,
       { phase: cfg.phases.fix, schema: FIX_SCHEMA, label: `fix:${g.slug}`, model: tierFor(g.key) }
     )
   )
@@ -815,7 +864,10 @@ async function repairRound(items, cfg) {
     (resumeSha
       ? `A resolver already finished this branch's conflicted rebase. RESUME at the skill's §4 with ` +
         `pre-rebase SHA ${resumeSha}.\n\n`
-      : '') +
+      : r.gateGreenSha
+        ? `- greenSha: ${r.gateGreenSha} — the fixer's last green full gate. No fullGateOwed: nothing ` +
+          `gates ${featureBranch} after the repair, so a rebase that changed the tree runs the full gate.\n\n`
+        : '') +
     `The ONLY valid base is the exact branch "${featureBranch}" — never ${PROTECTED_BRANCHES.join('/')}, ` +
     `never an invented fallback, never a "git checkout" to make HEAD match. Map the skill's outcome to ` +
     `status: landed (with the base's new tip as commitSha), conflict (with conflictPaths and preRebaseSha ` +
@@ -890,6 +942,8 @@ const buildLanded = build?.landed ?? []
 const buildHitl = build?.hitl ?? []
 const buildFailed = build?.failed ?? []
 const buildResolved = build?.resolved ?? []
+const buildGate = build?.finalGate
+const gateBlocker = buildLanded.length > 0 && buildGate?.status !== 'green'
 
 // ---- Discrepancy check -------------------------------------------------------------------------
 phase('Discrepancy check')
@@ -999,7 +1053,7 @@ md.push(
 
 const needsAttention =
   unresolved.length + unjudged.length + newWork.length + unfixedGaps.length +
-  buildHitl.length + buildFailed.length + fixHitl.length + fixFailed.length
+  buildHitl.length + buildFailed.length + fixHitl.length + fixFailed.length + (gateBlocker ? 1 : 0)
 md.push(
   needsAttention
     ? `### ⚠️ Before you merge — ${needsAttention} item(s)`
@@ -1008,6 +1062,13 @@ md.push(
 // EVERY unresolved finding, not just the blockers — a survived major that no fix landed is exactly
 // what a merger needs and exactly what a blockers-only list drops on the floor. Severity orders the
 // list; it does not gate membership.
+if (gateBlocker) {
+  md.push(
+    `**The full gate did not go green on \`${featureBranch}\` after act 1** ` +
+      `(${buildGate?.status ?? 'never ran'}${buildGate?.sha ? ` at \`${buildGate.sha}\`` : ''}): ` +
+      `${buildGate?.reason ?? 'no reason recorded'}. Some sub-tasks landed on a scoped gate that borrowed against it.`
+  )
+}
 if (unresolved.length) {
   md.push(`**Non-refuted findings still unfixed:**`)
   md.push(unresolved.map((f) => `- **${f.severity}** \`${f.location}\` [${f.lens}/${f.verdict}] ${f.claim}`).join('\n'))

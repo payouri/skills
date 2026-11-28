@@ -87,6 +87,7 @@ const REVIEW_SCHEMA = {
     committed: { type: 'boolean' },
     branch: { type: 'string' },
     commitSha: { type: 'string' },
+    gateGreenSha: { type: 'string', description: "the commit the repo's full gate last ran green on; omit if it never did" },
     summary: { type: 'string' },
     discrepancies: { type: 'string' },
     worktreeRemoved: { type: 'boolean' },
@@ -284,7 +285,9 @@ while (round < MAX_ROUNDS) {
         `diverging from intent, or "none".\n\n` +
         `The worktree may already hold uncommitted changes from an earlier reviewer that was killed mid-fix. ` +
         `Do not trust or blindly commit them: review the full diff against ${claim.baseSha} as if you were ` +
-        `first to see it, and re-run the repo's validation gate before reporting success.\n\n` +
+        `first to see it, and re-run the repo's validation gate before reporting success. Read its exit ` +
+        `status, never piped output, and return the commit it exited 0 on as gateGreenSha (a later ` +
+        `landing skips its own gate when the tree is unchanged).\n\n` +
         `ABSOLUTE CONSTRAINTS — the whole point of this fleet:\n` +
         `- Do NOT merge, rebase onto trunk, fast-forward, cherry-pick, push, or open a PR. Nothing leaves ` +
         `${impl.branch}. If you feel the urge to integrate, that is the human's job, not yours.\n` +
@@ -337,6 +340,7 @@ while (round < MAX_ROUNDS) {
         title: task.title,
         branch: review.branch ?? `afk/issue-${task.number}`,
         commitSha: review.commitSha,
+        gateGreenSha: review.gateGreenSha,
         summary: review.summary,
         discrepancies: review.discrepancies,
         residualCommit: review.residualCommit,

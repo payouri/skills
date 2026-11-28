@@ -21,7 +21,10 @@ runs it in its **caller-driven mode** (its "When a caller drives it" section) wi
 - **base** trunk, local: earlier landings in this run put it ahead of `origin`;
 - **checkout** the primary checkout, where trunk is checked out;
 - **close** the issue on land. That is what releases its dependents: [SKILL.md](SKILL.md)'s
-  starvation rule leaves every dependent at `blocked_by > 0` until the blocker closes.
+  starvation rule leaves every dependent at `blocked_by > 0` until the blocker closes;
+- **greenSha** when the task's reviewer returned a `gateGreenSha`, the commit its full gate went
+  green on, so an unchanged tree lands without a second gate. Never **fullGateOwed**: the base is trunk and nothing
+  gates it after this landing, so a changed tree always gets the full gate.
 
 This file adds only what the fleet needs around it: the lock, the landing worktree, and the resolver.
 Map `/land`'s outcomes back: `landed` is `landed=true`; `red`, `residue`, `targetBroken`, and an

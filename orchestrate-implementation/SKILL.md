@@ -83,8 +83,12 @@ Run Workflow A from [REFERENCE.md](REFERENCE.md) § Workflow A. It:
    [`land`](../land/SKILL.md) skill in its caller-driven mode: rebase in the sub-task's worktree,
    hand any conflict to the resolver, re-run the gate on the rebased tip, `--ff-only` merge onto the
    feature branch from the run's worktree, comment and close the issue, dispose. Serial because N
-   agents racing one branch ref is how you get lost updates and phantom conflicts.
+   agents racing one branch ref is how you get lost updates and phantom conflicts. Each landing
+   passes the implementer's `gateGreenSha` and `fullGateOwed`, so `/land` skips the gate on an
+   unchanged tree and scopes it on a changed one.
 4. Loops rounds of discovery until no eligible sub-tasks remain (landing one can unblock another).
+5. Pays the owed gate: one full gate, every layer the repo's docs attach to the epic's diff, on the
+   assembled branch. It changes nothing. A red result goes to the epic comment as a merge blocker.
 
 ## 2. Act 2 — attack
 
@@ -186,8 +190,11 @@ reads as in-progress and gets skipped by later rounds on the assignee alone.
 - **One worktree per sub-task and per fix group**, removed once its branch has landed. Never shared
   between two units of work running concurrently.
 - **Only the integrator writes to the feature branch**, and only serially, in the run's own worktree,
-  through `/land`: rebase, gate, then `--ff-only`. A red gate on the rebased tip resets the branch
-  and stalls the unit rather than landing it.
+  through `/land`: rebase, `/land`'s gate, then `--ff-only`. A red gate on the rebased tip resets the
+  branch and stalls the unit rather than landing it.
+- **A scoped gate is a loan against the final gate.** Act 1's landings may scope their gate only
+  because act 1 ends with a full one. Act 3's fixes land after it, so they pass no `fullGateOwed` and
+  `/land` runs them in full unless the tree is unchanged.
 - **The integrator verifies HEAD, not the branch's existence.** `git merge` lands on HEAD, so
   `rev-parse --verify <featureBranch>` passes for a branch that exists but is checked out nowhere — a
   guard that reads as safety while measuring nothing that constrains the merge. `rev-parse

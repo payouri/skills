@@ -26,7 +26,9 @@ conflict resolver on their side.
 An orchestrator's sub-agent can run this skill with no human in the loop. The caller then names:
 the **branch**, its **worktree**, the **base**, the **checkout** where the base is checked out (the
 one to fast-forward from, which may not be the primary), whether to **close** the issue (and the
-comment to leave), or that there is no issue. Wherever a step says `<primary>`, use the checkout.
+comment to leave), or that there is no issue. It may also pass **greenSha**, a commit its implementer
+saw a green full gate on, and **fullGateOwed**, a promise to run the full gate itself on the assembled
+base later. Wherever a step says `<primary>`, use the checkout.
 Every step runs as written, except:
 
 - **§1**: take the four names from the caller and say nothing back. Before any git write, verify the
@@ -40,13 +42,14 @@ Every step runs as written, except:
   resolve it nor abort it. Return `conflict` with the conflicted paths and the pre-rebase SHA. The
   caller decides who resolves it, and re-invokes with that SHA to resume at §4 once the rebase has
   finished.
-- **§4**: a red gate returns `red` with what failed, after the reset.
+- **§4**: a red gate returns `red` with what failed, after the reset. A green one goes back with
+  `landed` as the rung that ran (`none`, `scoped` or `full`) and any layer it left to the caller.
 - **§6**: close or comment exactly as the caller said. A caller that closes on a non-trunk base does
   so on purpose (its tracker unblocks dependents on close).
 - **§8**: never push and never ask. Return `landed` with the base's new tip.
 
 **Done when** the caller has one outcome: `landed`, `conflict`, `red`, `residue`, or `targetBroken`,
-each with the SHA and paths that go with it.
+each with the SHA and paths that go with it, and `landed` with its gate rung.
 
 ## 1. Name the landing
 
@@ -101,17 +104,43 @@ progress, and you still hold the pre-rebase SHA.
 
 ## 4. Re-run the gate
 
-Run the repo's full validation gate — the one its docs name, typecheck plus lint plus tests — on the
-**rebased** tip. This is the point of the exercise: a rebase onto work that landed meanwhile breaks
-code that passed in isolation, and only a post-rebase run catches it.
+The gate is there to catch what the rebase broke: a rebase onto work that landed meanwhile can break
+code that passed in isolation. Run as much of the repo's gate as the rebase could have broken, on the
+**rebased** tip.
+
+**Read the exit status, never the output.** Send each run to a log and read its status in the same
+command, then read the log's tail:
+
+```sh
+<gate command> > "$log" 2>&1; echo "exit=$?"
+```
+
+A pipe into `tail` or `grep` reports the status of the last command in the pipe, and a second run to
+recover the first one's status doubles the cost of the gate.
+
+**Pick the lowest rung that fits**, and say which one and why:
+
+1. **None.** Someone vouches for a green full gate on a commit, through the caller's **greenSha** or
+   the user naming one, and its tree is the tree you are about to land:
+   `git rev-parse HEAD^{tree}` equals `git rev-parse <greenSha>^{tree}`. Same tree, same result, even
+   when the commit was squashed or rebased since. A resumed landing never takes this rung, nor does
+   your own memory of an earlier run.
+2. **Scoped.** A full gate is **owed** on this base before it reaches trunk (the caller passed
+   **fullGateOwed**, or the user said so), and the repo documents a way to run only the tests a diff
+   touches. Run that mechanism on `<base>..HEAD` plus every check it cannot scope, per
+   [GATE.md](GATE.md).
+3. **Full.** The repo's whole gate, plus every extra layer its docs attach to what the diff touches
+   (end-to-end, integration). This is the default: it applies whenever rung 1 or 2 does not clearly
+   fit, and [GATE.md](GATE.md) lists the diffs that force it even when a full gate is owed. Report
+   every layer rung 2 leaves out as owed.
 
 If the gate goes **red** and a genuine fix attempt does not clear it, put the branch back where you
 found it — `git reset --hard <pre-rebase SHA>` — and stop. Say what failed. `--abort` is no longer
 available here: the rebase finished, so the failure is in the rebased code, not in the rebase. A red
 base costs the human far more than an unlanded branch, and reddening trunk costs most of all.
 
-**Done when** the gate is green on the rebased tip, or the branch is back at its pre-rebase SHA and
-you have stopped.
+**Done when** you have named the rung and its reason, and hold one exit status per check it ran, all
+green on the rebased tip; or the branch is back at its pre-rebase SHA and you have stopped.
 
 ## 5. Fast-forward the base
 
