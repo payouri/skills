@@ -207,6 +207,9 @@ if (PROTECTED_BRANCHES.includes(featureBranch)) {
     `featureBranch ("${featureBranch}") is a protected branch — sub-tasks must never land directly on it.`
   )
 }
+// Sub-task worktrees are siblings of the run's worktree. Agents handed "${repoPath}/../x" resolve the
+// ".." themselves and sometimes land one level too high, so they get the literal absolute path.
+const worktreeParent = repoPath.replace(/\/+$/, '').replace(/\/[^/]*$/, '')
 
 // `agent()` returns null — it does NOT throw — when a subagent dies on a terminal API error after its
 // own internal retries. A provider-side 529 overload takes out every in-flight agent at once, so this
@@ -325,7 +328,7 @@ while (round < MAX_ROUNDS) {
         `Then confirm branch "${featureBranch}" actually exists locally (git -C ${repoPath} rev-parse ` +
         `--verify ${featureBranch}). If it does not exist, set ok=false with a reason and stop there — do ` +
         `NOT fall back to ${PROTECTED_BRANCHES.join('/')}, or any invented branch name, no matter how ` +
-        `plausible it looks. If it exists, create a git worktree for this sub-task at ${repoPath}/../wt-subtask-${task.number} ` +
+        `plausible it looks. If it exists, create a git worktree for this sub-task at exactly ${worktreeParent}/wt-subtask-${task.number} ` +
         `on new branch subtask-${task.number} based on ${featureBranch}, set ok=true, and return the ` +
         `worktree path and branch name.\n\n` +
         `If that path already exists on disk, a previous run died there. You are authorized to clear it, ` +
@@ -700,6 +703,8 @@ if (!epic || !repo || !repoPath || !featureBranch || !baseSha || !Array.isArray(
 if (PROTECTED_BRANCHES.includes(featureBranch)) {
   throw new Error(`featureBranch ("${featureBranch}") is a protected branch — fixes must never land directly on it.`)
 }
+// Fix worktrees are siblings of the run's worktree, handed over as a literal absolute path: see Workflow A.
+const worktreeParent = repoPath.replace(/\/+$/, '').replace(/\/[^/]*$/, '')
 
 const pause = typeof setTimeout === 'function' ? (ms) => new Promise((r) => setTimeout(r, ms)) : async () => {}
 const BACKOFF_FLOOR_MS = Math.max(30_000, retryAfterMs || 60_000)
@@ -817,7 +822,7 @@ async function repairRound(items, cfg) {
   const fixes = await pool(groups, LANES, (g) =>
     tryAgent(
       `${cfg.intro}\n\n` +
-        `Create a worktree at ${repoPath}/../wt-${g.slug} on new branch ${g.slug} based on ` +
+        `Create a worktree at exactly ${worktreeParent}/wt-${g.slug} on new branch ${g.slug} based on ` +
         `${featureBranch}, and work only there. Do NOT touch ${featureBranch} itself and do NOT merge ` +
         `anything — a serial integrator lands your branch afterwards. If that worktree path already ` +
         `exists on disk, a previous run died there: you may clear it ONLY when it is absent from ` +
