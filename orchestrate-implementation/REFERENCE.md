@@ -35,9 +35,14 @@ below rather than referenced, because a Workflow script must be self-contained.
   "baseBranch": "trunk",
   "baseSha": "9f2c1ab",
   "maxParallel": 4,
-  "retryAfterMs": 60000
+  "retryAfterMs": 60000,
+  "landedStatus": "validated"
 }
 ```
+
+`landedStatus` is read by Workflow A only: the tracker status a sub-task moves to once it lands on
+the feature branch, resolved in step 0. Leave it out when the tracker has no status between open and
+closed, and each landed sub-task is closed instead.
 
 `maxParallel` is the lane count: how many implementers (Workflow A) or fixers (Workflow B) are in
 flight at once, clamped to 1–8, default 4. Lower it when a previous run hit overload.
@@ -190,7 +195,7 @@ try {
     `orchestrate-implementation got an args string it could not parse: ${String(args).slice(0, 200)}`
   )
 }
-const { epic, repo, repoPath, featureBranch, baseBranch, baseSha, maxParallel, retryAfterMs } = input ?? {}
+const { epic, repo, repoPath, featureBranch, baseBranch, baseSha, maxParallel, retryAfterMs, landedStatus } = input ?? {}
 const LANES = Math.max(1, Math.min(8, maxParallel || 4))
 // The base branch may be called anything, so the protected set is "the usual names, plus whatever
 // this repo actually integrates into". featureBranch must be neither.
@@ -297,7 +302,12 @@ while (round < MAX_ROUNDS) {
       `#${epic} are issues linked via gh's native sub-issue API, or failing that issues whose body ` +
       `contains "Part of #${epic}"; an issue is blocked if it has an open native issue dependency (gh api ` +
       `.../issues/<n> — check issue_dependencies_summary.blocked_by > 0) or an open issue referenced in a ` +
-      `"Blocked by:" line in its body. Return only children that are open, unblocked, and unassigned (an ` +
+      `"Blocked by:" line in its body. ` +
+      (landedStatus
+        ? `A child whose status is "${landedStatus}" has already landed on ${featureBranch}: it counts as ` +
+          `done, both as a candidate and as a blocker. `
+        : '') +
+      `Return only children that are open, unblocked, and unassigned (an ` +
       `assignee means another round's pipeline already has it in flight — skip it, don't re-claim it). For ` +
       `each, estimate complexity from its title/body alone — "standard" if it touches a core public API, ` +
       `unsafe code, an ADR-covered area, or a wide file footprint; "simple" otherwise. Do not rely on labels ` +
@@ -410,9 +420,14 @@ while (round < MAX_ROUNDS) {
     `read its SKILL.md and follow it exactly. You are the only agent writing to ${featureBranch} right now.\n\n` +
     `- branch: ${r.branch}\n- worktree: ${r.worktreePath}\n- base: ${featureBranch} (local; rebase onto ` +
     `it, never onto origin)\n- checkout: ${repoPath} — where ${featureBranch} is checked out. It is not ` +
-    `the primary clone; fast-forward HERE and nowhere else.\n- issue: #${r.number} — CLOSE it on land, ` +
-    `even though the base is not trunk: this tracker unblocks dependents on close. Comment first with the ` +
-    `commit link and the summary below.\n\n` +
+    `the primary clone; fast-forward HERE and nowhere else.\n- issue: #${r.number} — ` +
+    (landedStatus
+      ? `on land, move it to status "${landedStatus}" (the skill's §6: the caller names the status), ` +
+        `per docs/agents/issue-tracker.md; do NOT close it — "${landedStatus}" says it is validated on ` +
+        `${featureBranch} but not yet on trunk. `
+      : `CLOSE it on land, even though the base is not trunk: this tracker has no status between open ` +
+        `and closed, and it unblocks dependents on close. `) +
+    `Comment first with the commit link and the summary below.\n\n` +
     (resumeSha
       ? `A resolver already finished this branch's conflicted rebase. RESUME at the skill's §4 with ` +
         `pre-rebase SHA ${resumeSha}.\n\n`
@@ -1203,7 +1218,7 @@ implementations committed, integration dead" (Workflow A) or "all fixes committe
    `git worktree add` refuses a non-empty directory — so a clean `git worktree list` is not evidence
    the directory is gone. `find <path> -type f` before the next run claims that sub-task.
 8. **Restarting fresh rather than resuming? Seed what already landed** into `landed` with real SHAs.
-   Closed issues never come back from Discover, but their commits are still on the branch and still
+   Landed issues never come back from Discover, but their commits are still on the branch and still
    inside act 2's diff.
 
 Acts are separately resumable: if act 2's review completed and Workflow B died, re-run Workflow B
@@ -1270,13 +1285,16 @@ hand the same findings to fixers again.
   not something they discover.
 - **Each landing is `/land`, driven by the integrator.** The landing sequence (rebase onto the base's
   current tip, re-run the gate, fast-forward, close, dispose) lives in one skill, and both this skill
-  and `orchestrate-backlog` call it rather than restating it. Its caller-driven mode is what makes that
-  safe here: the caller names the checkout to fast-forward from, because the feature branch lives in
-  the run's worktree rather than the primary clone. The base is local, because the feature branch
-  exists nowhere else. The issue closes on land even though the base is not trunk, because Discover
-  unblocks dependents on close. A conflict comes back unresolved, so the resolver split survives. It
-  also closed a gap: an earlier integrator fast-forwarded without re-running the gate, so a rebase
-  that broke code between two sub-tasks could land without the gate ever running on it.
+  and `orchestrate-backlog` call it rather than restating it. Its caller-driven mode is what makes
+  that safe here: the caller names the checkout to fast-forward from, because the feature branch lives
+  in the run's worktree rather than the primary clone. The base is local, because the feature branch
+  exists nowhere else. The issue leaves the open set on land even though the base is not trunk,
+  because Discover unblocks dependents once it does. It moves to the tracker's landed status when
+  there is one (`validated` before `released`), so the tracker says what is true: validated on the
+  feature branch, not shipped. Only a tracker with nothing between open and closed gets a close. A
+  conflict comes back unresolved, so the resolver split survives. It also closed a gap: an earlier
+  integrator fast-forwarded without re-running the gate, so a rebase that broke code between two
+  sub-tasks could land without the gate ever running on it.
 - **Grouping fixes by file is the concurrency unit.** Two fixers editing the same file in different
   worktrees produce two commits that conflict at integration, and the second one costs a resolver
   run for no reason but scheduling. Grouping by file makes those conflicts impossible by
@@ -1332,10 +1350,10 @@ hand the same findings to fixers again.
   does not gate membership, because a survived `major` nobody fixed is exactly what a merger needs and
   exactly what a blockers-only list drops. It posts even on a clean run (silence can't distinguish
   "clean" from "never got there") and it never closes the epic — that happens when a human merges.
-- **Issues close at land time, not after review.** A finding raised in act 2 becomes a fix commit on
-  the feature branch, never a reopened sub-task: the sub-task's contract was "this change, on this
-  branch", and it met it. Keeping issues open through a branch-wide review window would leave every
-  one of them assigned-and-open for the length of the slowest lens.
+- **Issues leave the open set at land time, not after review.** A finding raised in act 2 becomes a
+  fix commit on the feature branch, never a reopened sub-task: the sub-task's contract was "this
+  change, on this branch", and it met it. Keeping issues open through a branch-wide review window
+  would leave every one of them assigned-and-open for the length of the slowest lens.
 - **Every external input fails loud, not silent.** `args` is checked before a single agent spawns; the
   epic's existence is checked before Discover returns anything; the feature branch's existence is
   checked before Claim creates a worktree, and re-checked by the integrator before every merge. This is

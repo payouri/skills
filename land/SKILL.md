@@ -25,10 +25,10 @@ conflict resolver on their side.
 
 An orchestrator's sub-agent can run this skill with no human in the loop. The caller then names:
 the **branch**, its **worktree**, the **base**, the **checkout** where the base is checked out (the
-one to fast-forward from, which may not be the primary), whether to **close** the issue (and the
-comment to leave), or that there is no issue. It may also pass **greenSha**, a commit its implementer
-saw a green full gate on, and **fullGateOwed**, a promise to run the full gate itself on the assembled
-base later. Wherever a step says `<primary>`, use the checkout.
+one to fast-forward from, which may not be the primary), whether to **close** the issue or move it
+to a **status** it names (and the comment to leave), or that there is no issue. It may also pass
+**greenSha**, a commit its implementer saw a green full gate on, and **fullGateOwed**, a promise to
+run the full gate itself on the assembled base later. Wherever a step says `<primary>`, use the checkout.
 Every step runs as written, except:
 
 - **§1**: take the four names from the caller and say nothing back. Before any git write, verify the
@@ -44,8 +44,9 @@ Every step runs as written, except:
   finished.
 - **§4**: a red gate returns `red` with what failed, after the reset. A green one goes back with
   `landed` as the rung that ran (`none`, `scoped` or `full`) and any layer it left to the caller.
-- **§6**: close or comment exactly as the caller said. A caller that closes on a non-trunk base does
-  so on purpose (its tracker unblocks dependents on close).
+- **§6**: close, move to the named status, or comment, exactly as the caller said. A caller that
+  closes or moves the issue on a non-trunk base does so on purpose (its tracker unblocks dependents
+  once the issue leaves the open set).
 - **§8**: never push and never ask. Return `landed` with the base's new tip.
 
 **Done when** the caller has one outcome: `landed`, `conflict`, `red`, `residue`, or `targetBroken`,

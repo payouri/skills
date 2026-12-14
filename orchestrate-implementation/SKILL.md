@@ -38,6 +38,13 @@ judges the conflict **unresolvable** — the criteria are in REFERENCE.md's reso
   convention it documents (sub-issue API, checklist fallback, claim/close commands). If the file is
   absent, default to plain GitHub issues via `gh` (epic = one issue, sub-tasks = child issues linked
   in the body, no native sub-issue assumption).
+- Resolve the **landed status**: the status the tracker uses for work that is done and validated
+  but not yet released, such as a ClickUp `validated` sitting before `released`. A sub-task that
+  lands on the feature branch moves there, because it has met its contract but has not reached the
+  base branch. Take it from the tracker convention, or from the tracker's own status list when the
+  convention names none. When the tracker has no such status (plain GitHub issues have only open and
+  closed), there is no landed status and a landed sub-task is closed instead. Pass it to Workflow A
+  as `landedStatus`, or leave it out to close.
 - Resolve `<task>` to a single epic/parent issue. If the user gave a bare description instead of an
   issue reference, ask them for the issue number before proceeding — don't invent one.
 - Resolve the **base branch** — whatever this repo integrates into, and whatever it calls it: `trunk`,
@@ -82,8 +89,9 @@ Run Workflow A from [REFERENCE.md](REFERENCE.md) § Workflow A. It:
 3. Barriers, then integrates **serially**, one sub-task branch at a time, each through the sibling
    [`land`](../land/SKILL.md) skill in its caller-driven mode: rebase in the sub-task's worktree,
    hand any conflict to the resolver, re-run the gate on the rebased tip, `--ff-only` merge onto the
-   feature branch from the run's worktree, comment and close the issue, dispose. Serial because N
-   agents racing one branch ref is how you get lost updates and phantom conflicts. Each landing
+   feature branch from the run's worktree, comment on the issue and move it to `landedStatus` (or
+   close it when there is none), dispose. Serial because N agents racing one branch ref is how you
+   get lost updates and phantom conflicts. Each landing
    passes the implementer's `gateGreenSha` and `fullGateOwed`, so `/land` skips the gate on an
    unchanged tree and scopes it on a changed one.
 4. Loops rounds of discovery until no eligible sub-tasks remain (landing one can unblock another).
@@ -217,8 +225,9 @@ reads as in-progress and gets skipped by later rounds on the assignee alone.
   wrote down is indistinguishable from work still in flight.
 - **The run leaves a trace on the tracker, not just in the terminal.** The epic gets the
   merge-readiness comment; a stalled sub-task gets the reason it stalled. Neither gets closed.
-- **Claim by assignee, close by comment-then-close** at land time, per the tracker convention from
-  step 0. Findings that later touch a closed sub-task become fix commits, not reopened issues.
+- **Claim by assignee; at land time, comment, then move to `landedStatus`** (or close when the
+  tracker has none), per the tracker convention from step 0. Findings that later touch a landed
+  sub-task become fix commits, not reopened issues.
 - **A dead agent degrades one unit of work, never the fleet.** `agent()` returns `null` rather than
   throwing when a subagent dies, and a provider-side overload kills every in-flight agent at once.
   Null-check every stage, let nothing outside `pipeline()` dereference an unchecked value, and back
@@ -231,9 +240,9 @@ completed, inspect each worktree for uncommitted work a killed agent left, then
 prompts byte-identical or they re-run live. Full procedure in [REFERENCE.md](REFERENCE.md).
 
 When you do restart fresh instead, **seed the sub-tasks that already landed** into the script's
-`landed` array with their real SHAs. Their issues are closed, so Discover will never surface them
-again — but their code is on the branch and inside act 2's diff, so an unseeded run reviews work its
-own report never mentions.
+`landed` array with their real SHAs. Their issues are in `landedStatus` or closed, so Discover will
+never surface them again — but their code is on the branch and inside act 2's diff, so an unseeded run
+reviews work its own report never mentions.
 
 ## 5. Final report
 
