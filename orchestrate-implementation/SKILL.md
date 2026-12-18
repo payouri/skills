@@ -50,14 +50,14 @@ judges the conflict **unresolvable** — the criteria are in REFERENCE.md's reso
 - Resolve the **base branch** — whatever this repo integrates into, and whatever it calls it: `trunk`,
   `main`, `master`, a release branch, or the epic's own parent branch if the work nests. Read it from
   the repo's docs or `git symbolic-ref refs/remotes/origin/HEAD`; never assume the name.
-- Resolve the **delivery**: the repo's skill that turns one tracker task into one open pull request,
-  such as a `deliver` skill beside the repo's other skills (`.claude/skills/deliver/SKILL.md`). When
-  there is one and the epic is a task in its tracker, the run ends at a PR (§5), and the feature
-  branch takes the name that skill gives a task's branch (ClickUp's `<task_id>-<kebab-title>`), since
-  the tracker's automations find the task from it. The run's worktree takes that skill's worktree
-  path too, so its clean-up finds the worktree and whatever was named after it. Without one, the
-  branch is `feature/epic-<n>`, the worktree `<repo>/../epic-<n>`, and the run ends at the report,
-  nothing pushed.
+- Resolve the **delivery**: whether the run ends at a pull request through the sibling
+  [`deliver`](../deliver/SKILL.md) skill. The tracker allows it when its convention, or the repo's
+  instructions, name the status a task holds while its pull request is open (`deliver` §0). Then the
+  run ends at a PR (§5), and the feature branch takes the name `deliver` gives a task's branch
+  (ClickUp's `<task_id>-<kebab-title>`), since the tracker's automations find the task from it. The
+  run's worktree takes `deliver`'s worktree path too, so its clean-up finds the worktree and whatever
+  was named after it. Otherwise the branch is `feature/epic-<n>`, the worktree `<repo>/../epic-<n>`,
+  and the run ends at the report, nothing pushed.
 - Create the feature branch off the base branch if it doesn't exist (local until the delivery), then give
   this run **its own worktree** for it, at the path the delivery step resolved
   (`git worktree add <path> <featureBranch>`), and
@@ -256,11 +256,11 @@ reviews work its own report never mentions.
 
 ## 5. Deliver
 
-Only when step 0 resolved a delivery skill, and only once the tracker allows it: every sub-task sits
-in `landedStatus` or is closed. A delivery skill refuses a task with open sub-tasks, and a sub-task
+Only when step 0 found that the tracker allows a delivery, and only once every sub-task sits in
+`landedStatus` or is closed. `deliver` refuses a task with open sub-tasks, and a sub-task
 that escalated is still open, so a run with one keeps the branch local and says why in the report.
 
-The delivery skill answers only to a person typing its name: read its file and run, on the epic, the
+`deliver` answers only to a person typing its name: read its file and run, on the epic, the
 steps that follow its build and its gate: open the PR from the run's worktree, report on the task,
 clean up. The run already did everything before them. It claimed and built the work, and its
 worktree stands in for the one the skill would make. Its gates cover the branch: every landing ran

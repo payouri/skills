@@ -14,7 +14,7 @@ machinery, different unit of work and a different endpoint:
 | Input       | one epic issue               | the whole tracker, filtered by label            |
 | Frontier    | open sub-tasks of that epic  | open `ready-for-agent` non-epic issues          |
 | Concurrency | Workflow's own cap           | **4 tasks max**, unless the user says otherwise |
-| Endpoint    | merged onto a feature branch | **parked**: one branch per issue, delivered as one PR each when the repo has a delivery skill |
+| Endpoint    | merged onto a feature branch | **parked**: one branch per issue, delivered as one PR each when the tracker allows it |
 | Issue state | commented + closed           | commented, **left open and assigned**           |
 
 You are the **orchestrator**. You never write, edit, or review code yourself — every
@@ -46,9 +46,10 @@ yourself reaching for `Edit`/`Write`/`git commit` on the target repo, stop: that
   stop would cost instead — see the resume economics in [REFERENCE.md](REFERENCE.md) — and tell the
   user a large frontier takes several runs.
 - Resolve `maxParallel`: 4 unless the user asked for a different number.
-- Resolve the **delivery**: the repo's skill that turns one tracker task into one open pull request,
-  such as a `deliver` skill beside the repo's other skills (`.claude/skills/deliver/SKILL.md`). With
-  one, the run ends with §4; without one, the branches stay parked.
+- Resolve the **delivery**: whether the run ends with pull requests through the sibling
+  [`deliver`](../deliver/SKILL.md) skill. The tracker allows it when its convention, or the repo's
+  instructions, name the status a task holds while its pull request is open (`deliver` §0). Then the
+  run ends with §4; otherwise the branches stay parked.
 - No branch to create. Each task creates its own; there is no shared integration branch.
 
 ## 2. Run the workflow
@@ -134,19 +135,19 @@ Procedures for both in [REFERENCE.md](REFERENCE.md).
 
 ## 4. Deliver
 
-Only when pre-flight resolved a delivery skill. Each branch whose review finished goes out as one PR,
-when the tracker allows it: the delivery skill's own refusals hold (a task in pause, already done, or
+Only when pre-flight found that the tracker allows a delivery. Each branch whose review finished goes
+out as one PR, unless `deliver` refuses its task (a task in pause, already done, or
 with open sub-tasks). A branch with a HITL escalation or a `chore(wip)` residue commit stays parked,
 because part of its work is unfinished or unreviewed.
 
 Give each branch its own sub-agent, one at a time: a delivery may run the repo's gate, and two gates
-at once can exhaust the machine. The delivery skill answers only to
+at once can exhaust the machine. `deliver` answers only to
 a person typing its name, so each one reads its file and runs, for the issue, the steps that follow
 its build and its gate: open the PR, report on the task, clean up. Before them it renames the branch
-to the name that skill gives a task's branch (`git branch -m afk/issue-<n> <task_id>-<kebab-title>`
+to the name `deliver` gives a task's branch (`git branch -m afk/issue-<n> <task_id>-<kebab-title>`
 for ClickUp), since the tracker's automations find the task from it. The review already disposed of
 the issue's worktree, so it pushes and opens the PR from the primary checkout (`gh pr create --head
-<branch>`). It runs the skill's gate step first only when the reviewer's `gateGreenSha` is not the
+<branch>`). It runs `deliver`'s gate step first only when the reviewer's `gateGreenSha` is not the
 branch tip. Its session never entered a worktree, so in the clean-up it skips `ExitWorktree` and runs
 the rest from the primary checkout.
 
