@@ -146,7 +146,8 @@ to the name that skill gives a task's branch (`git branch -m afk/issue-<n> <task
 for ClickUp), since the tracker's automations find the task from it. The review already disposed of
 the issue's worktree, so it pushes and opens the PR from the primary checkout (`gh pr create --head
 <branch>`). It runs the skill's gate step first only when the reviewer's `gateGreenSha` is not the
-branch tip.
+branch tip. Its session never entered a worktree, so in the clean-up it skips `ExitWorktree` and runs
+the rest from the primary checkout.
 
 **Done when** every eligible branch has a PR URL and its task shows the skill's status and comment,
 or its sub-agent said why not and the branch stays parked.

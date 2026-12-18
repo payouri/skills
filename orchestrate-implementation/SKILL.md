@@ -262,7 +262,8 @@ steps that follow its build and its gate: open the PR from the run's worktree, r
 clean up. The run already did everything before them. It claimed and built the work, and its
 worktree stands in for the one the skill would make. Its gates cover the branch: every landing ran
 `/land`'s gate, and act 1 ended with a full one. The PR body links the epic comment and names every
-merge blocker it lists.
+merge blocker it lists. This session never entered the worktree, so the clean-up skips
+`ExitWorktree` and removes the run's worktree from the primary checkout.
 
 **Done when** `gh` has printed the PR's URL and the epic shows the skill's status and comment; or the
 tracker did not allow it and you hold the open sub-tasks that stopped it.
