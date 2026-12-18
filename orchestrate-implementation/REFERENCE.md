@@ -8,7 +8,7 @@ Two scripts, run in that order with act 2 — `adversarial-code-review` — betw
   the gaps → epic comment.
 
 Both integrate through the same **serial integration with a resolver**: each unit lands through
-`/land` in its caller-driven mode, rebasing in its own worktree; a conflict goes to an Opus resolver
+`/land-local` in its caller-driven mode, rebasing in its own worktree; a conflict goes to an Opus resolver
 running `resolving-merge-conflicts`, and only an unresolvable verdict stalls the unit.
 
 Contents: Shared preamble · Workflow A — build · Act 2 — the review, between the workflows ·
@@ -157,7 +157,7 @@ const FINAL_GATE_SCHEMA = {
   required: ['status', 'sha'],
 }
 
-// One /land call per unit, in its caller-driven mode. "conflict" leaves the rebase IN PROGRESS for the resolver.
+// One /land-local call per unit, in its caller-driven mode. "conflict" leaves the rebase IN PROGRESS for the resolver.
 const INTEGRATE_SCHEMA = {
   type: 'object',
   properties: {
@@ -165,7 +165,7 @@ const INTEGRATE_SCHEMA = {
     commitSha: { type: 'string' },
     conflictPaths: { type: 'array', items: { type: 'string' } },
     preRebaseSha: { type: 'string', description: 'on conflict: the branch tip before the rebase, to resume with' },
-    gate: { type: 'string', enum: ['none', 'scoped', 'full'], description: "on landed: the rung /land's §4 ran" },
+    gate: { type: 'string', enum: ['none', 'scoped', 'full'], description: "on landed: the rung /land-local's §4 ran" },
     owedLayers: { type: 'array', items: { type: 'string' }, description: 'on landed: extra layers it left to the final gate' },
     reason: { type: 'string' },
   },
@@ -415,9 +415,9 @@ while (round < MAX_ROUNDS) {
   // aborts the whole run — including work already merged.
   phase('Integrate')
   const integratePrompt = (r, resumeSha) =>
-    `Land ONE sub-task branch onto ${featureBranch} with the land skill, in its caller-driven mode ` +
-    `(its "When a caller drives it" section): read ~/.claude/skills/land/SKILL.md and follow it exactly. ` +
-    `Never invoke /land by name: a repo can ship its own /land that lands on trunk through CI. You are the only agent writing to ${featureBranch} right now.\n\n` +
+    `Land ONE sub-task branch onto ${featureBranch} with the land-local skill, in its caller-driven mode ` +
+    `(its "When a caller drives it" section): read ~/.claude/skills/land-local/SKILL.md and follow it ` +
+    `exactly. You are the only agent writing to ${featureBranch} right now.\n\n` +
     `- branch: ${r.branch}\n- worktree: ${r.worktreePath}\n- base: ${featureBranch} (local; rebase onto ` +
     `it, never onto origin)\n- checkout: ${repoPath} — where ${featureBranch} is checked out. It is not ` +
     `the primary clone; fast-forward HERE and nowhere else.\n- issue: #${r.number} — ` +
@@ -510,7 +510,7 @@ if (landed.length) {
   finalGate =
     (await tryAgent(
       `Run the full validation gate of the repo at ${repoPath}, on the tip of ${featureBranch} as it ` +
-        `stands. Read the land skill's GATE.md (~/.claude/skills/land/GATE.md) to find the gate and the ` +
+        `stands. Read the land-local skill's GATE.md (~/.claude/skills/land-local/GATE.md) to find the gate and the ` +
         `repo's rule for extra layers, then run the full gate plus every layer that rule attaches to the ` +
         `files in git diff ${baseSha}...HEAD` +
         (owed.length ? `, at least these, which earlier landings deferred: ${owed.join(', ')}` : '') +
@@ -651,7 +651,7 @@ const FIX_SCHEMA = {
   required: ['branch', 'fixed', 'skipped', 'hitl'],
 }
 
-// One /land call per fix branch, in its caller-driven mode. "conflict" leaves the rebase IN PROGRESS for the resolver.
+// One /land-local call per fix branch, in its caller-driven mode. "conflict" leaves the rebase IN PROGRESS for the resolver.
 const INTEGRATE_SCHEMA = {
   type: 'object',
   properties: {
@@ -659,7 +659,7 @@ const INTEGRATE_SCHEMA = {
     commitSha: { type: 'string' },
     conflictPaths: { type: 'array', items: { type: 'string' } },
     preRebaseSha: { type: 'string', description: 'on conflict: the branch tip before the rebase, to resume with' },
-    gate: { type: 'string', enum: ['none', 'scoped', 'full'], description: "on landed: the rung /land's §4 ran" },
+    gate: { type: 'string', enum: ['none', 'scoped', 'full'], description: "on landed: the rung /land-local's §4 ran" },
     owedLayers: { type: 'array', items: { type: 'string' }, description: 'on landed: extra layers it left to the final gate' },
     reason: { type: 'string' },
   },
@@ -871,9 +871,9 @@ async function repairRound(items, cfg) {
 
   phase(cfg.phases.integrate)
   const integratePrompt = (r, resumeSha) =>
-    `Land ONE fix branch onto ${featureBranch} with the land skill, in its caller-driven mode (its ` +
-    `"When a caller drives it" section): read ~/.claude/skills/land/SKILL.md and follow it exactly. Never ` +
-    `invoke /land by name: a repo can ship its own /land that lands on trunk through CI. You are the only agent writing to ${featureBranch} right now. The ` +
+    `Land ONE fix branch onto ${featureBranch} with the land-local skill, in its caller-driven mode (its ` +
+    `"When a caller drives it" section): read ~/.claude/skills/land-local/SKILL.md and follow it exactly. ` +
+    `You are the only agent writing to ${featureBranch} right now. The ` +
     `branch claims to fix: ${(r.fixed ?? []).join(', ') || 'nothing'}.\n\n` +
     `- branch: ${r.branch}\n- worktree: ${r.worktreePath}\n- base: ${featureBranch} (local; rebase onto ` +
     `it, never onto origin)\n- checkout: ${repoPath} — where ${featureBranch} is checked out. It is not ` +
@@ -1284,7 +1284,7 @@ hand the same findings to fixers again.
   resolution needing new behaviour, checks that cannot go green, or a hunk in security-sensitive code.
   Resolved trade-offs surface in the epic comment, so a dropped intent is something the merger reads,
   not something they discover.
-- **Each landing is `/land`, driven by the integrator.** The landing sequence (rebase onto the base's
+- **Each landing is `/land-local`, driven by the integrator.** The landing sequence (rebase onto the base's
   current tip, re-run the gate, fast-forward, close, dispose) lives in one skill, and both this skill
   and `orchestrate-backlog` call it rather than restating it. Its caller-driven mode is what makes
   that safe here: the caller names the checkout to fast-forward from, because the feature branch lives

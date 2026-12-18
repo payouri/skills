@@ -96,12 +96,12 @@ Run Workflow A from [REFERENCE.md](REFERENCE.md) § Workflow A. It:
    every finding it can — then commits one squashed commit on its own `subtask-<n>` branch and
    **stops there**: it does not merge, does not close.
 3. Barriers, then integrates **serially**, one sub-task branch at a time, each through the sibling
-   [`land`](../land/SKILL.md) skill in its caller-driven mode: rebase in the sub-task's worktree,
+   [`land-local`](../land-local/SKILL.md) skill in its caller-driven mode: rebase in the sub-task's worktree,
    hand any conflict to the resolver, re-run the gate on the rebased tip, `--ff-only` merge onto the
    feature branch from the run's worktree, comment on the issue and move it to `landedStatus` (or
    close it when there is none), dispose. Serial because N agents racing one branch ref is how you
    get lost updates and phantom conflicts. Each landing
-   passes the implementer's `gateGreenSha` and `fullGateOwed`, so `/land` skips the gate on an
+   passes the implementer's `gateGreenSha` and `fullGateOwed`, so `/land-local` skips the gate on an
    unchanged tree and scopes it on a changed one.
 4. Loops rounds of discovery until no eligible sub-tasks remain (landing one can unblock another).
 5. Pays the owed gate: one full gate, every layer the repo's docs attach to the epic's diff, on the
@@ -207,11 +207,11 @@ reads as in-progress and gets skipped by later rounds on the assignee alone.
 - **One worktree per sub-task and per fix group**, removed once its branch has landed. Never shared
   between two units of work running concurrently.
 - **Only the integrator writes to the feature branch**, and only serially, in the run's own worktree,
-  through `/land`: rebase, `/land`'s gate, then `--ff-only`. A red gate on the rebased tip resets the
+  through `/land-local`: rebase, `/land-local`'s gate, then `--ff-only`. A red gate on the rebased tip resets the
   branch and stalls the unit rather than landing it.
 - **A scoped gate is a loan against a full one.** Act 1's landings may always scope their gate,
   because act 1 ends with a full one. Act 3's fixes land after it, so they pass no `fullGateOwed`:
-  `/land` runs them in full unless the tree is unchanged or the repo's instructions license a scoped
+  `/land-local` runs them in full unless the tree is unchanged or the repo's instructions license a scoped
   landing, in which case the repo names what pays the full gate (CI on the delivered PR, for one).
 - **The integrator verifies HEAD, not the branch's existence.** `git merge` lands on HEAD, so
   `rev-parse --verify <featureBranch>` passes for a branch that exists but is checked out nowhere — a
@@ -264,7 +264,7 @@ The delivery skill answers only to a person typing its name: read its file and r
 steps that follow its build and its gate: open the PR from the run's worktree, report on the task,
 clean up. The run already did everything before them. It claimed and built the work, and its
 worktree stands in for the one the skill would make. Its gates cover the branch: every landing ran
-`/land`'s gate, and act 1 ended with a full one. The PR body links the epic comment and names every
+`/land-local`'s gate, and act 1 ended with a full one. The PR body links the epic comment and names every
 merge blocker it lists. This session never entered the worktree, so the clean-up skips
 `ExitWorktree` and runs the rest from the primary checkout.
 

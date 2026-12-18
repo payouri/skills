@@ -1,6 +1,6 @@
 ---
-name: land
-description: Land a finished branch onto its base branch — rebase onto the base's current tip, re-run the gate, fast-forward the base to the branch tip, close the issue, and dispose of the branch and its worktree. Use when the user says land it, asks to rebase and fast-forward a base branch to the branch tip, or asks to close the issue and clean up the branch and worktree.
+name: land-local
+description: Land a finished branch onto its base branch — rebase onto the base's current tip, re-run the gate, fast-forward the base to the branch tip, close the issue, and dispose of the branch and its worktree. Use when the user wants a branch landed locally with nothing pushed, asks to rebase and fast-forward a local base branch to the branch tip, or asks to close the issue and clean up the branch and worktree after landing.
 argument-hint: "[branch or worktree, default the current one] [base branch, default the repo's default branch]"
 ---
 

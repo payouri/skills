@@ -189,7 +189,7 @@ may well conflict.
 
 If they say land, follow [LANDING.md](LANDING.md) — the same rules, entered from here instead of from
 the script. Post-run there is no pool to race, so take the branches one at a time, each in its own
-sub-agent, running the land skill in its caller-driven mode, read by path as LANDING.md says, and handing any conflict to the resolver. A
+sub-agent, running `/land-local` in its caller-driven mode and handing any conflict to the resolver. A
 branch whose conflict the resolver judged unresolvable, or whose gate fails after a genuine attempt,
 stays parked and is reported, and the remaining branches still get their turn. Never push.
 

@@ -7,7 +7,7 @@ A collection of agent skills.
 - [orchestrate-implementation](orchestrate-implementation/SKILL.md) — Orchestrate implementation of an epic/task and its open sub-tasks end-to-end using parallel sub-agents in isolated git worktrees, with strict implement/review separation, per-tier model selection, and HITL escalation on risk.
 - [orchestrate-backlog](orchestrate-backlog/SKILL.md) — Same fleet machinery aimed at the whole tracker instead of one epic: drains every open `ready-for-agent` issue, 4 tasks in flight at a time, landing each on its own branch without merging, pushing, or closing anything.
 - [adversarial-code-review](adversarial-code-review/SKILL.md) — Red-team a diff one lens at a time (Bugs, Maintainability, Security, Standards, Spec), then refute every finding before it reaches you. Ships its own `rulebooks/`.
-- [land](land/SKILL.md) — Land one finished branch onto its base branch (trunk by default, an epic's feature branch on request): rebase onto the base's current tip, re-run the gate, fast-forward the base, close the issue, and dispose of the branch and its worktree. The single-branch version of the act `orchestrate-backlog` performs in bulk.
+- [land-local](land-local/SKILL.md) — Land one finished branch onto its base branch (trunk by default, an epic's feature branch on request): rebase onto the base's current tip, re-run the gate, fast-forward the base, close the issue, and dispose of the branch and its worktree. The single-branch version of the act `orchestrate-backlog` performs in bulk.
 - [resolving-merge-conflicts](resolving-merge-conflicts/SKILL.md) — Resolve an in-progress merge or rebase hunk by hunk from each side's primary sources, run the repo's checks, and finish with a commit. Reproduced from [Matt Pocock's skill](https://github.com/mattpocock/skills) (MIT) after it was deprecated upstream.
 - [implement](implement/SKILL.md) — Implement a piece of work from a spec or tickets, then review and commit it, with a caller-driven mode the two orchestrators run per unit of work. A visible change goes through `impeccable craft` when that skill is installed (optional, not in this repo), else through the project's `PRODUCT.md`/`DESIGN.md`. Reproduced from [Matt Pocock's skill](https://github.com/mattpocock/skills) (MIT), since upstream answers only to a person typing its name.
 - [reconcile](reconcile/SKILL.md) — Reconcile one GitHub or ClickUp issue against the code and the tracker: a verdict with evidence per claim, then a proposed body rewrite or close (done / superseded / won't do) applied on your go-ahead.
@@ -19,7 +19,7 @@ The two orchestrators are siblings and share their failure-handling design — r
 
 Both orchestrators run `implement` per unit of work in its caller-driven mode; link it with them.
 
-`land` hands rebase conflicts to `resolving-merge-conflicts`; link both.
+`land-local` hands rebase conflicts to `resolving-merge-conflicts`; link both.
 
 `orchestrate-implementation` runs `adversarial-code-review` as its act 2, so linking the orchestrator
 without it leaves a fleet that builds and repairs but never reviews. Link both.
@@ -35,7 +35,7 @@ ln -s "$PWD/orchestrate-backlog"        ~/.claude/skills/orchestrate-backlog
 ln -s "$PWD/adversarial-code-review"    ~/.claude/skills/adversarial-code-review
 ln -s "$PWD/research-dossier"           ~/.claude/skills/research-dossier
 ln -s "$PWD/implement"                  ~/.claude/skills/implement
-ln -s "$PWD/land"                       ~/.claude/skills/land
+ln -s "$PWD/land-local"                 ~/.claude/skills/land-local
 ln -s "$PWD/reconcile"                  ~/.claude/skills/reconcile
 ln -s "$PWD/resolving-merge-conflicts"  ~/.claude/skills/resolving-merge-conflicts
 ln -s "$PWD/craft-variants"             ~/.claude/skills/craft-variants

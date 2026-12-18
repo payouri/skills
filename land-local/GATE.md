@@ -1,6 +1,6 @@
 # The gate, read from the repo
 
-`land` never assumes a runtime, a layout or a command. Everything below is something to **find** in the
+`land-local` never assumes a runtime, a layout or a command. Everything below is something to **find** in the
 repo, and when the repo says nothing, the answer is the full gate.
 
 ## Where the gate is written
