@@ -139,7 +139,8 @@ when the tracker allows it: the delivery skill's own refusals hold (a task in pa
 with open sub-tasks). A branch with a HITL escalation or a `chore(wip)` residue commit stays parked,
 because part of its work is unfinished or unreviewed.
 
-Give each branch its own sub-agent, at most `maxParallel` at once. The delivery skill answers only to
+Give each branch its own sub-agent, one at a time: a delivery may run the repo's gate, and two gates
+at once can exhaust the machine. The delivery skill answers only to
 a person typing its name, so each one reads its file and runs, for the issue, the steps that follow
 its build and its gate: open the PR, report on the task, clean up. Before them it renames the branch
 to the name that skill gives a task's branch (`git branch -m afk/issue-<n> <task_id>-<kebab-title>`
@@ -188,7 +189,7 @@ may well conflict.
 
 If they say land, follow [LANDING.md](LANDING.md) — the same rules, entered from here instead of from
 the script. Post-run there is no pool to race, so take the branches one at a time, each in its own
-sub-agent, running `/land` in its caller-driven mode and handing any conflict to the resolver. A
+sub-agent, running the land skill in its caller-driven mode, read by path as LANDING.md says, and handing any conflict to the resolver. A
 branch whose conflict the resolver judged unresolvable, or whose gate fails after a genuine attempt,
 stays parked and is reported, and the remaining branches still get their turn. Never push.
 

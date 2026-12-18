@@ -416,8 +416,8 @@ while (round < MAX_ROUNDS) {
   phase('Integrate')
   const integratePrompt = (r, resumeSha) =>
     `Land ONE sub-task branch onto ${featureBranch} with the land skill, in its caller-driven mode ` +
-    `(its "When a caller drives it" section) — invoke /land; if it is not invocable in this session, ` +
-    `read its SKILL.md and follow it exactly. You are the only agent writing to ${featureBranch} right now.\n\n` +
+    `(its "When a caller drives it" section): read ~/.claude/skills/land/SKILL.md and follow it exactly. ` +
+    `Never invoke /land by name: a repo can ship its own /land that lands on trunk through CI. You are the only agent writing to ${featureBranch} right now.\n\n` +
     `- branch: ${r.branch}\n- worktree: ${r.worktreePath}\n- base: ${featureBranch} (local; rebase onto ` +
     `it, never onto origin)\n- checkout: ${repoPath} — where ${featureBranch} is checked out. It is not ` +
     `the primary clone; fast-forward HERE and nowhere else.\n- issue: #${r.number} — ` +
@@ -872,8 +872,8 @@ async function repairRound(items, cfg) {
   phase(cfg.phases.integrate)
   const integratePrompt = (r, resumeSha) =>
     `Land ONE fix branch onto ${featureBranch} with the land skill, in its caller-driven mode (its ` +
-    `"When a caller drives it" section) — invoke /land; if it is not invocable in this session, read its ` +
-    `SKILL.md and follow it exactly. You are the only agent writing to ${featureBranch} right now. The ` +
+    `"When a caller drives it" section): read ~/.claude/skills/land/SKILL.md and follow it exactly. Never ` +
+    `invoke /land by name: a repo can ship its own /land that lands on trunk through CI. You are the only agent writing to ${featureBranch} right now. The ` +
     `branch claims to fix: ${(r.fixed ?? []).join(', ') || 'nothing'}.\n\n` +
     `- branch: ${r.branch}\n- worktree: ${r.worktreePath}\n- base: ${featureBranch} (local; rebase onto ` +
     `it, never onto origin)\n- checkout: ${repoPath} — where ${featureBranch} is checked out. It is not ` +

@@ -54,10 +54,13 @@ judges the conflict **unresolvable** — the criteria are in REFERENCE.md's reso
   such as a `deliver` skill beside the repo's other skills (`.claude/skills/deliver/SKILL.md`). When
   there is one and the epic is a task in its tracker, the run ends at a PR (§5), and the feature
   branch takes the name that skill gives a task's branch (ClickUp's `<task_id>-<kebab-title>`), since
-  the tracker's automations find the task from it. Without one, the branch is `feature/epic-<n>` and
-  the run ends at the report, nothing pushed.
+  the tracker's automations find the task from it. The run's worktree takes that skill's worktree
+  path too, so its clean-up finds the worktree and whatever was named after it. Without one, the
+  branch is `feature/epic-<n>`, the worktree `<repo>/../epic-<n>`, and the run ends at the report,
+  nothing pushed.
 - Create the feature branch off the base branch if it doesn't exist (local until the delivery), then give
-  this run **its own worktree** for it — `git worktree add <repo>/../epic-<n> <featureBranch>` — and
+  this run **its own worktree** for it, at the path the delivery step resolved
+  (`git worktree add <path> <featureBranch>`), and
   pass that path as `repoPath`. The integrator merges there and acts 2–3 diff there; sub-tasks and
   fixes take their own worktrees off it. Remove it after the final report, or let the delivery's
   clean-up remove it, never before: acts 2 and 3 both read from it.
@@ -263,7 +266,7 @@ clean up. The run already did everything before them. It claimed and built the w
 worktree stands in for the one the skill would make. Its gates cover the branch: every landing ran
 `/land`'s gate, and act 1 ended with a full one. The PR body links the epic comment and names every
 merge blocker it lists. This session never entered the worktree, so the clean-up skips
-`ExitWorktree` and removes the run's worktree from the primary checkout.
+`ExitWorktree` and runs the rest from the primary checkout.
 
 **Done when** `gh` has printed the PR's URL and the epic shows the skill's status and comment; or the
 tracker did not allow it and you hold the open sub-tasks that stopped it.

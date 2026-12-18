@@ -15,7 +15,9 @@ both:
 
 The landing sequence itself — rebase onto trunk's current tip, re-run the gate on the rebased tip,
 `--ff-only`, close, dispose — is the sibling [`land`](../land/SKILL.md) skill. The landing sub-agent
-runs it in its **caller-driven mode** (its "When a caller drives it" section) with:
+reads it by path, `~/.claude/skills/land/SKILL.md`, never by invoking `/land`: a repo can ship its own
+`/land` that lands on trunk through CI. It runs it in its **caller-driven mode** (its "When a caller
+drives it" section) with:
 
 - **branch** `afk/issue-<n>`, **worktree** the landing worktree below;
 - **base** trunk, local: earlier landings in this run put it ahead of `origin`;
