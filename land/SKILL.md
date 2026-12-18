@@ -126,13 +126,16 @@ recover the first one's status doubles the cost of the gate.
    `git rev-parse HEAD^{tree}` equals `git rev-parse <greenSha>^{tree}`. Same tree, same result, even
    when the commit was squashed or rebased since. A resumed landing never takes this rung, nor does
    your own memory of an earlier run.
-2. **Scoped.** A full gate is **owed** on this base before it reaches trunk (the caller passed
-   **fullGateOwed**, or the user said so), and the repo documents a way to run only the tests a diff
-   touches. Run that mechanism on `<base>..HEAD` plus every check it cannot scope, per
-   [GATE.md](GATE.md).
+2. **Scoped.** The repo documents a way to run only what a diff touches, and something licenses
+   using it for this landing: either a full gate is **owed** on this base before it reaches trunk
+   (the caller passed **fullGateOwed**, or the user said so), or the repo's instructions allow a
+   landing to run a scoped gate. Run that mechanism, plus every check it cannot scope, on the range
+   the instructions give, `<base>..HEAD` when they give none, per [GATE.md](GATE.md). Under the
+   repo's licence, report who it says pays the full gate (CI on the pushed commit, a wide check on
+   the branch's final tip).
 3. **Full.** The repo's whole gate, plus every extra layer its docs attach to what the diff touches
    (end-to-end, integration). This is the default: it applies whenever rung 1 or 2 does not clearly
-   fit, and [GATE.md](GATE.md) lists the diffs that force it even when a full gate is owed. Report
+   fit, and [GATE.md](GATE.md) lists the diffs that force it even when rung 2 is licensed. Report
    every layer rung 2 leaves out as owed.
 
 If the gate goes **red** and a genuine fix attempt does not clear it, put the branch back where you

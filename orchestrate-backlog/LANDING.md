@@ -7,7 +7,7 @@ both:
 - **In-run**, when the user asks up front ("_when a task is done, rebase it over trunk and fast-forward
   trunk_"). That replaces the endpoint, so say once that it overrides [SKILL.md](SKILL.md)'s park rule,
   then build it into the script. Landing happens inside each lane, and **must be serialized**.
-- **Post-run**, when [SKILL.md](SKILL.md) §5 asks and the user says land. The fleet is finished, so
+- **Post-run**, when [SKILL.md](SKILL.md) §6 asks and the user says land. The fleet is finished, so
   there is no pool to race: walk the branches one at a time, one sub-agent each, in the order they were
   produced. Skip the mutex — sequence is the lock. Everything else applies unchanged.
 
@@ -24,7 +24,8 @@ runs it in its **caller-driven mode** (its "When a caller drives it" section) wi
   starvation rule leaves every dependent at `blocked_by > 0` until the blocker closes;
 - **greenSha** when the task's reviewer returned a `gateGreenSha`, the commit its full gate went
   green on, so an unchanged tree lands without a second gate. Never **fullGateOwed**: the base is trunk and nothing
-  gates it after this landing, so a changed tree always gets the full gate.
+  in this run gates it after this landing, so a changed tree gets the full gate unless the repo's
+  instructions license a scoped landing (`/land` §4, rung 2), and then the repo names what pays it.
 
 This file adds only what the fleet needs around it: the lock, the landing worktree, and the resolver.
 Map `/land`'s outcomes back: `landed` is `landed=true`; `red`, `residue`, `targetBroken`, and an

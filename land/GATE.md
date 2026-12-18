@@ -7,7 +7,7 @@ repo, and when the repo says nothing, the answer is the full gate.
 
 Read, in this order, until the gate is named: `CLAUDE.md`, `AGENTS.md`, `CONTRIBUTING.md`, the
 README's development section, then the task runner (`package.json` scripts, `Makefile`, `justfile`,
-`Taskfile.yml`, `pyproject.toml`, `Cargo.toml` aliases). Look for three things:
+`Taskfile.yml`, `pyproject.toml`, `Cargo.toml` aliases). Look for four things:
 
 - **The full gate**: the one command the repo runs before calling work done, often named `check`,
   `ci`, `verify` or `test`. When the docs name one, use it as written, setup steps included (a PATH, a
@@ -17,6 +17,10 @@ README's development section, then the task runner (`package.json` scripts, `Mak
   `<base>..HEAD`.
 - **A scoped mechanism and its limits**: a documented way to run only the tests a diff reaches, and
   what it fails to follow.
+- **A licence to land scoped**: instructions, local ones included (`CLAUDE.local.md` and the like),
+  saying a landing may run the scoped mechanism, such as "gate one commit onto a branch with
+  `--base=HEAD~1`", and what pays the full gate instead. Use the command and range they give, as
+  written. A mechanism existing is not a licence: without one, rung 2 needs **fullGateOwed**.
 
 ## Recognising a scoped mechanism
 
@@ -52,3 +56,6 @@ Escalate from rung 2 to rung 3 when the diff touches any of:
 
 When you cannot tell whether a path is shared, treat it as shared. Do not reconstruct a dependency
 graph to argue for the cheaper rung.
+
+A mechanism the docs say widens itself on these diffs (running every suite when a config or the
+lockfile changes) already escalates: run it as licensed rather than swapping in the full gate.

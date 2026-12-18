@@ -14,7 +14,7 @@ machinery, different unit of work and a different endpoint:
 | Input       | one epic issue               | the whole tracker, filtered by label            |
 | Frontier    | open sub-tasks of that epic  | open `ready-for-agent` non-epic issues          |
 | Concurrency | Workflow's own cap           | **4 tasks max**, unless the user says otherwise |
-| Endpoint    | merged onto a feature branch | **parked**: one branch per issue                |
+| Endpoint    | merged onto a feature branch | **parked**: one branch per issue, delivered as one PR each when the repo has a delivery skill |
 | Issue state | commented + closed           | commented, **left open and assigned**           |
 
 You are the **orchestrator**. You never write, edit, or review code yourself — every
@@ -46,6 +46,9 @@ yourself reaching for `Edit`/`Write`/`git commit` on the target repo, stop: that
   stop would cost instead — see the resume economics in [REFERENCE.md](REFERENCE.md) — and tell the
   user a large frontier takes several runs.
 - Resolve `maxParallel`: 4 unless the user asked for a different number.
+- Resolve the **delivery**: the repo's skill that turns one tracker task into one open pull request,
+  such as a `deliver` skill beside the repo's other skills (`.claude/skills/deliver/SKILL.md`). With
+  one, the run ends with §4; without one, the branches stay parked.
 - No branch to create. Each task creates its own; there is no shared integration branch.
 
 ## 2. Run the workflow
@@ -67,14 +70,15 @@ tracker conventions rather than copying it verbatim.
 
 If the user asks up front for each task to **land** — rebase onto trunk and fast-forward trunk to it
 as it finishes — that is a different endpoint with rules of its own: read [LANDING.md](LANDING.md)
-before adapting the script. Landing is also what §5 offers after a parked run; same rules, different
+before adapting the script. Landing is also what §6 offers after a parked run; same rules, different
 entry point.
 
 ## 3. Hard rules the script must enforce
 
 - **Park, don't land.** Each issue ends as one squashed commit on its own `afk/issue-<n>` branch, and
   that branch is the deliverable. No sub-agent integrates — whether anything merges is a decision you
-  put to the user in §5, once they can see what's on the branches.
+  put to the user in §6, once they can see what's on the branches. Lanes never push: only the
+  delivery (§4) does, after the workflow returns.
 - **Leave every issue open and assigned.** Comment with the branch, the commit SHA, and a short
   summary. Open-and-assigned _is_ the "done, awaiting human merge" state, and the assignee is what
   keeps a later round from re-claiming it.
@@ -128,13 +132,33 @@ worktree, and all three block a re-claim: reset those and let the next run redis
 
 Procedures for both in [REFERENCE.md](REFERENCE.md).
 
-## 4. Final report
+## 4. Deliver
 
-Once the workflow returns, give the user exactly four sections:
+Only when pre-flight resolved a delivery skill. Each branch whose review finished goes out as one PR,
+when the tracker allows it: the delivery skill's own refusals hold (a task in pause, already done, or
+with open sub-tasks). A branch with a HITL escalation or a `chore(wip)` residue commit stays parked,
+because part of its work is unfinished or unreviewed.
+
+Give each branch its own sub-agent, at most `maxParallel` at once. The delivery skill answers only to
+a person typing its name, so each one reads its file and runs, for the issue, the steps that follow
+its build and its gate: open the PR, report on the task, clean up. Before them it renames the branch
+to the name that skill gives a task's branch (`git branch -m afk/issue-<n> <task_id>-<kebab-title>`
+for ClickUp), since the tracker's automations find the task from it. The review already disposed of
+the issue's worktree, so it pushes and opens the PR from the primary checkout (`gh pr create --head
+<branch>`). It runs the skill's gate step first only when the reviewer's `gateGreenSha` is not the
+branch tip.
+
+**Done when** every eligible branch has a PR URL and its task shows the skill's status and comment,
+or its sub-agent said why not and the branch stays parked.
+
+## 5. Final report
+
+Once the workflow and the delivery are done, give the user exactly four sections:
 
 - **Branches ready to land** — one line per issue: `#<n> <title>` → branch, commit SHA, one-line
-  summary. This is the main deliverable; the user integrates from it. Flag any branch carrying a
-  `chore(wip)` residue commit — that part is unreviewed.
+  summary, and its PR URL when it was delivered (a parked branch says why it was not). This is the
+  main deliverable; the user integrates from it. Flag any branch carrying a `chore(wip)` residue
+  commit — that part is unreviewed.
 - **Spec discrepancies** — per issue, anything the reviewer found specified-but-undelivered or
   delivered-but-unspecified.
 - **HITL escalations** — every issue whose review stopped early and why, or "none". Their work is on
@@ -146,7 +170,10 @@ Once the workflow returns, give the user exactly four sections:
   fully merged into trunk, say so and offer `git branch -d` — safe by construction, since it refuses
   anything unmerged — rather than letting them accumulate.
 
-## 5. Ask whether to integrate
+## 6. Ask whether to integrate
+
+A delivered branch has left this question: its PR lands through the repo's own path. Ask it about the
+branches still parked, and skip it when none are.
 
 The run leaves branches, and a pile of unmerged branches is unfinished business. Don't leave the user
 to open that question themselves, and don't answer it for them: after the report, **ask**.

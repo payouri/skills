@@ -50,19 +50,25 @@ judges the conflict **unresolvable** — the criteria are in REFERENCE.md's reso
 - Resolve the **base branch** — whatever this repo integrates into, and whatever it calls it: `trunk`,
   `main`, `master`, a release branch, or the epic's own parent branch if the work nests. Read it from
   the repo's docs or `git symbolic-ref refs/remotes/origin/HEAD`; never assume the name.
-- Create the feature branch off the base branch if it doesn't exist (local, never pushed), then give
+- Resolve the **delivery**: the repo's skill that turns one tracker task into one open pull request,
+  such as a `deliver` skill beside the repo's other skills (`.claude/skills/deliver/SKILL.md`). When
+  there is one and the epic is a task in its tracker, the run ends at a PR (§5), and the feature
+  branch takes the name that skill gives a task's branch (ClickUp's `<task_id>-<kebab-title>`), since
+  the tracker's automations find the task from it. Without one, the branch is `feature/epic-<n>` and
+  the run ends at the report, nothing pushed.
+- Create the feature branch off the base branch if it doesn't exist (local until the delivery), then give
   this run **its own worktree** for it — `git worktree add <repo>/../epic-<n> <featureBranch>` — and
   pass that path as `repoPath`. The integrator merges there and acts 2–3 diff there; sub-tasks and
-  fixes take their own worktrees off it. Remove it after the final report, not before: acts 2 and 3
-  both read from it.
+  fixes take their own worktrees off it. Remove it after the final report, or let the delivery's
+  clean-up remove it, never before: acts 2 and 3 both read from it.
 
   The primary clone is shared mutable state — the user works in it, and another orchestration may be
   driving a different epic through it right now. Two runs **racing** one HEAD interleave their
   merges, and each lands work on whichever branch the other last checked out. A run that owns its
   worktree cannot have its HEAD swapped underneath it, and that is a guarantee no amount of checking
   buys in a shared one.
-- **Report what else is live, then carry on.** `git worktree list` for other `feature/epic-*`
-  checkouts or stray `wt-subtask-*` directories, and `git reflog -n 20` for `merge subtask-*` entries
+- **Report what else is live, then carry on.** `git worktree list` for other `epic-*` worktrees
+  or stray `wt-subtask-*` directories, and `git reflog -n 20` for `merge subtask-*` entries
   that aren't yours. Name whatever you find in the final report — a concurrent run explains surprises
   later — and keep going. Owning your worktree is what makes another run harmless, so finding one is
   information, not a reason to stop.
@@ -200,9 +206,10 @@ reads as in-progress and gets skipped by later rounds on the assignee alone.
 - **Only the integrator writes to the feature branch**, and only serially, in the run's own worktree,
   through `/land`: rebase, `/land`'s gate, then `--ff-only`. A red gate on the rebased tip resets the
   branch and stalls the unit rather than landing it.
-- **A scoped gate is a loan against the final gate.** Act 1's landings may scope their gate only
-  because act 1 ends with a full one. Act 3's fixes land after it, so they pass no `fullGateOwed` and
-  `/land` runs them in full unless the tree is unchanged.
+- **A scoped gate is a loan against a full one.** Act 1's landings may always scope their gate,
+  because act 1 ends with a full one. Act 3's fixes land after it, so they pass no `fullGateOwed`:
+  `/land` runs them in full unless the tree is unchanged or the repo's instructions license a scoped
+  landing, in which case the repo names what pays the full gate (CI on the delivered PR, for one).
 - **The integrator verifies HEAD, not the branch's existence.** `git merge` lands on HEAD, so
   `rev-parse --verify <featureBranch>` passes for a branch that exists but is checked out nowhere — a
   guard that reads as safety while measuring nothing that constrains the merge. `rev-parse
@@ -217,8 +224,8 @@ reads as in-progress and gets skipped by later rounds on the assignee alone.
 - **One commit per sub-task and per fix group lands on the feature branch.** Intermediate commits are
   squashed before merge — the feature branch is local and unpublished, so squashing here doesn't
   conflict with this repo's "never amend published commits" rule.
-- **Never push, open a PR, or merge the feature branch into the base branch** — that's a separate,
-  explicitly human-confirmed step.
+- **Push and open a PR only through the delivery (§5); never merge the feature branch into the base
+  branch.** Landing on the base is a separate, explicitly human-confirmed step.
 - **HITL escalation, not a forced merge**, on a security/destructive-action concern or a conflict
   the resolver judged unresolvable.
   Leave the issue open, **comment why**, keep going with the rest of the fleet. An escalation nobody
@@ -244,9 +251,25 @@ When you do restart fresh instead, **seed the sub-tasks that already landed** in
 never surface them again — but their code is on the branch and inside act 2's diff, so an unseeded run
 reviews work its own report never mentions.
 
-## 5. Final report
+## 5. Deliver
 
-Once act 3 returns, give the user exactly five sections:
+Only when step 0 resolved a delivery skill, and only once the tracker allows it: every sub-task sits
+in `landedStatus` or is closed. A delivery skill refuses a task with open sub-tasks, and a sub-task
+that escalated is still open, so a run with one keeps the branch local and says why in the report.
+
+The delivery skill answers only to a person typing its name: read its file and run, on the epic, the
+steps that follow its build and its gate: open the PR from the run's worktree, report on the task,
+clean up. The run already did everything before them. It claimed and built the work, and its
+worktree stands in for the one the skill would make. Its gates cover the branch: every landing ran
+`/land`'s gate, and act 1 ended with a full one. The PR body links the epic comment and names every
+merge blocker it lists.
+
+**Done when** `gh` has printed the PR's URL and the epic shows the skill's status and comment; or the
+tracker did not allow it and you hold the open sub-tasks that stopped it.
+
+## 6. Final report
+
+Once act 3 and the delivery are done, give the user exactly five sections:
 
 - **Landed** — sub-tasks that reached the feature branch, with the model tier each used, and every
   conflict the resolver settled with its trade-offs.
@@ -259,5 +282,5 @@ Once act 3 returns, give the user exactly five sections:
 - **HITL escalations** — every unit of work that stopped short of landing and why, plus any foreign
   commit or concurrent run the preflight saw, or "none".
 
-Close with the epic comment's URL. If `epicComment.posted` is false, say so and paste
+Close with the epic comment's URL, then the PR's URL, or why the run delivered none. If `epicComment.posted` is false, say so and paste
 `epicComment.body` — the record has to land somewhere, and the terminal is the fallback, not the plan.

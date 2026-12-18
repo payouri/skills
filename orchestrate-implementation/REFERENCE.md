@@ -886,7 +886,8 @@ async function repairRound(items, cfg) {
         `pre-rebase SHA ${resumeSha}.\n\n`
       : r.gateGreenSha
         ? `- greenSha: ${r.gateGreenSha} — the fixer's last green full gate. No fullGateOwed: nothing ` +
-          `gates ${featureBranch} after the repair, so a rebase that changed the tree runs the full gate.\n\n`
+          `in this run gates ${featureBranch} after the repair, so a rebase that changed the tree runs the ` +
+          `full gate, unless the repo's instructions license a scoped landing (the skill's §4, rung 2).\n\n`
         : '') +
     `The ONLY valid base is the exact branch "${featureBranch}" — never ${PROTECTED_BRANCHES.join('/')}, ` +
     `never an invented fallback, never a "git checkout" to make HEAD match. Map the skill's outcome to ` +
