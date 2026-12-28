@@ -2,8 +2,7 @@
 
 Two scripts, run in that order with act 2 — `adversarial-code-review` — between them:
 
-- **Workflow A — build**: discover → claim → implement (self-reviewed) → serial integrate, looped
-  until dry.
+- **Workflow A — build**: discover → claim → implement → review → serial integrate, looped until dry.
 - **Workflow B — repair**: triage → fix → serial integrate → discrepancy check → the same three for
   the gaps → epic comment.
 
@@ -44,8 +43,8 @@ below rather than referenced, because a Workflow script must be self-contained.
 the feature branch, resolved in step 0. Leave it out when the tracker has no status between open and
 closed, and each landed sub-task is closed instead.
 
-`maxParallel` is the lane count: how many implementers (Workflow A) or fixers (Workflow B) are in
-flight at once, clamped to 1–8, default 4. Lower it when a previous run hit overload.
+`maxParallel` is the lane count: how many implementers or reviewers (Workflow A), or fixers (Workflow
+B), are in flight at once, clamped to 1–8, default 4. Lower it when a previous run hit overload.
 
 `repoPath` is **this run's own worktree**, created in step 0, where `featureBranch` is checked out and
 stays checked out — the only place the integrator runs `git merge`, and never the primary clone,
@@ -88,11 +87,12 @@ excluding work the epic never touched. A SHA cannot drift.
 ```js
 export const meta = {
   name: 'orchestrate-implementation-build',
-  description: 'Claim, implement and self-review, and land open sub-tasks of an epic in parallel worktrees',
+  description: 'Claim, implement, review, and land open sub-tasks of an epic in parallel worktrees',
   phases: [
     { title: 'Discover' },
     { title: 'Claim' },
     { title: 'Implement' },
+    { title: 'Review' },
     { title: 'Integrate' },
     { title: 'Resolve', model: 'opus' },
     { title: 'Final gate' },
@@ -127,6 +127,7 @@ const CLAIM_SCHEMA = {
     ok: { type: 'boolean' },
     worktreePath: { type: 'string' },
     branch: { type: 'string' },
+    baseSha: { type: 'string', description: 'the commit the new branch was cut from' },
     reason: { type: 'string' },
   },
   required: ['ok'],
@@ -137,12 +138,41 @@ const IMPLEMENT_SCHEMA = {
   properties: {
     worktreePath: { type: 'string' },
     branch: { type: 'string' },
+    status: { type: 'string', enum: ['committed', 'incomplete'] },
     commitSha: { type: 'string' },
     summary: { type: 'string', description: 'what was built and the key decisions — becomes the issue-close comment' },
-    review: { type: 'string', description: 'what /code-review found, what you fixed, and anything you left with why' },
     gateGreenSha: { type: 'string', description: "the commit the repo's full gate last ran green on; omit if it never did" },
   },
-  required: ['worktreePath', 'branch', 'commitSha', 'summary', 'review'],
+  required: ['worktreePath', 'branch', 'status', 'summary'],
+}
+
+const REVIEW_SCHEMA = {
+  type: 'object',
+  properties: {
+    findings: {
+      type: 'array',
+      items: {
+        type: 'object',
+        properties: {
+          axis: { type: 'string', enum: ['standards', 'spec', 'residue'] },
+          location: { type: 'string' },
+          claim: { type: 'string', description: 'the defect, with the rule or acceptance criterion it breaks' },
+          fix: { type: 'string' },
+        },
+        required: ['axis', 'location', 'claim'],
+      },
+    },
+  },
+  required: ['findings'],
+}
+
+const REVIEW_FIX_SCHEMA = {
+  ...IMPLEMENT_SCHEMA,
+  properties: {
+    ...IMPLEMENT_SCHEMA.properties,
+    outcome: { type: 'string', description: 'per finding: fixed, or left with why' },
+  },
+  required: [...IMPLEMENT_SCHEMA.required, 'outcome'],
 }
 
 // The full gate on the assembled branch, after the last landing. Read-only.
@@ -283,6 +313,17 @@ const resolvePrompt = ({ worktreePath, branch, intent, conflictPaths }) =>
   `checks green, GIT_EDITOR=true git rebase --continue, the branch still ONE commit with the trade-off ` +
   `notes in its message — and return verdict="resolved" with the trade-offs and the checks that ran.`
 
+// What every agent that commits to a sub-task branch is told about its exit, and the check on it. An
+// agent can return a tidy result with nothing committed, so its status is not taken alone: the SHA must
+// also differ from the commit the branch was cut from. That is claim.baseSha, not the run's baseSha,
+// which is only right until the first round lands.
+const EXIT_STATUS =
+  `Return status="committed" only when the branch holds your work as ONE commit and git status ` +
+  `--porcelain is empty. Otherwise return status="incomplete" and say in the summary what is left.`
+const sameSha = (a, b) => Boolean(a && b) && (a.startsWith(b) || b.startsWith(a))
+const uncommitted = (r, cutFrom) =>
+  r?.status !== 'committed' || !r.commitSha || sameSha(r.commitSha, cutFrom) || sameSha(r.commitSha, baseSha)
+
 const landed = []
 const hitl = []
 const failed = []
@@ -329,8 +370,7 @@ while (round < MAX_ROUNDS) {
     break
   }
 
-  // claim → implement, LANES at a time. The implementer self-reviews through /implement's own
-  // /code-review; the whole branch is red-teamed once, later, by act 2.
+  // claim → implement → finish if nothing was committed, LANES at a time.
   log(`Round ${round}: ${discovery.subtasks.length} sub-task(s), ${LANES} lane(s) in flight at a time.`)
   const built = await pool(discovery.subtasks, LANES, async (task) => {
     const claim = await tryAgent(
@@ -340,7 +380,7 @@ while (round < MAX_ROUNDS) {
         `NOT fall back to ${PROTECTED_BRANCHES.join('/')}, or any invented branch name, no matter how ` +
         `plausible it looks. If it exists, create a git worktree for this sub-task at exactly ${worktreeParent}/wt-subtask-${task.number} ` +
         `on new branch subtask-${task.number} based on ${featureBranch}, set ok=true, and return the ` +
-        `worktree path and branch name.\n\n` +
+        `worktree path, the branch name, and baseSha (git rev-parse HEAD in the new worktree).\n\n` +
         `If that path already exists on disk, a previous run died there. You are authorized to clear it, ` +
         `but ONLY when both hold: it is NOT registered in "git worktree list", AND it holds nothing but ` +
         `regenerable build output (node_modules, .vite, dist, target, build caches). Check with ` +
@@ -366,13 +406,12 @@ while (round < MAX_ROUNDS) {
         `~/.claude/skills/implement/SKILL.md and follow it exactly.\n\n` +
         `- worktree: ${claim.worktreePath}\n- branch: ${claim.branch}\n` +
         `- spec: sub-task #${task.number}: ${task.title}\n\n${task.body}\n\n` +
-        `- §3 review: ON, /code-review against ${featureBranch}. Its Spec axis grades you against this ` +
-        `sub-issue's acceptance criteria.\n\n` +
+        `- §3 review: OFF. A separate reviewer agent handles it.\n\n` +
         `Do NOT invoke /adversarial-code-review — ` +
         `the whole feature branch is red-teamed once, later, by a fleet that did not write any of it. ` +
         `Do NOT merge anything, do NOT touch ${featureBranch}, and do NOT close or comment on the issue — ` +
         `a serial integrator does all of that after you finish. ` +
-        `Return what the skill's "Done when" names: the commit SHA, the summary, and the review. Also ` +
+        `Return what the skill's "Done when" names: the commit SHA and the summary. ${EXIT_STATUS} Also ` +
         `return gateGreenSha: the commit the repo's full gate (the one its docs run before calling work ` +
         `done) last exited 0 on, read from its exit status, never from piped output. Omit it if it never did.`,
       {
@@ -388,7 +427,29 @@ while (round < MAX_ROUNDS) {
           `${claim.branch}) is left in place, possibly dirty, and the issue stays assigned`
       )
     }
-    return impl
+    if (!uncommitted(impl, claim.baseSha)) return { ...impl, cutFrom: claim.baseSha }
+
+    log(`#${task.number}: the implementer returned with nothing committed — handing its worktree to a finisher.`)
+    const finished = await tryAgent(
+      `Finish ONE sub-task whose implementer stopped before committing. Its work is an unreviewed draft ` +
+        `in the worktree: read every hunk against the spec, keep what is right, rework the rest, and do ` +
+        `what is missing. Read ~/.claude/skills/implement/SKILL.md and follow its caller-driven mode from ` +
+        `where the work stands.\n\n` +
+        `- worktree: ${claim.worktreePath}\n- branch: ${claim.branch}\n` +
+        `- spec: sub-task #${task.number}: ${task.title}\n\n${task.body}\n\n` +
+        `- §3 review: OFF. A separate reviewer agent handles it.\n\n` +
+        `Do NOT merge anything, do NOT touch ${featureBranch}, and do NOT close or comment on the issue. ` +
+        `${EXIT_STATUS} Return gateGreenSha, the commit the repo's full gate last exited 0 on, or omit it ` +
+        `if it never did.\n\nThe implementer's report:\n${impl.summary}`,
+      { phase: 'Implement', schema: IMPLEMENT_SCHEMA, label: `finish:${task.number}`, model: 'opus', effort: 'medium' }
+    )
+    if (uncommitted(finished, claim.baseSha)) {
+      throw new Error(
+        `nothing committed for #${task.number}, even after a finisher — its work is uncommitted in ` +
+          `${claim.worktreePath} (branch ${claim.branch}), and the issue stays assigned`
+      )
+    }
+    return { ...finished, cutFrom: claim.baseSha, model: 'opus' }
   })
 
   // Barrier is REQUIRED here: integration is serial by design, so it needs the full set of finished
@@ -409,6 +470,51 @@ while (round < MAX_ROUNDS) {
     continue
   }
 
+  // Independent review, spawned from HERE because an agent() has no Agent tool: an implementer told to
+  // run /code-review can only review its own diff inline. `review` is set to the bad outcome before each
+  // call, so a reviewer or fixer that dies leaves a record instead of a silence.
+  phase('Review')
+  await pool(ready, LANES, async (r) => {
+    r.review = 'Did NOT run: the reviewer agent died.'
+    const review = await tryAgent(
+      `Review ONE sub-task's diff. You did not write it: git -C ${r.worktreePath} diff ` +
+        `${featureBranch}...${r.branch}. Read ~/.claude/skills/code-review/SKILL.md and apply both its axes ` +
+        `yourself, one after the other, since you cannot spawn its sub-agents: Standards (the repo's ` +
+        `documented standards, plus the skill's smell baseline) and Spec (each acceptance criterion ` +
+        `below, checked in the code and its tests). Change nothing. Report only defects worth a change, ` +
+        `each at a path:line; an empty list is a good answer. If git status --porcelain is not empty in ` +
+        `that worktree, report the leftover files as a "residue" finding.\n\n` +
+        `Sub-task #${r.number}: ${r.title}\n\n${r.body}`,
+      { phase: 'Review', schema: REVIEW_SCHEMA, label: `review:${r.number}`, model: 'opus', effort: 'medium' }
+    )
+    if (!review) return
+    if (!review.findings.length) {
+      r.review = 'No findings.'
+      return
+    }
+    const list = review.findings
+      .map((f) => `- [${f.axis}] ${f.location}: ${f.claim}${f.fix ? ` Suggested fix: ${f.fix}` : ''}`)
+      .join('\n')
+    r.review = `Found, and NOT fixed because no fix was committed:\n${list}`
+    const fix = await tryAgent(
+      `An independent reviewer raised the findings below on sub-task #${r.number} (${r.title}) of ${repo}. ` +
+        `Work only in ${r.worktreePath}, on branch ${r.branch}. Confirm each one in the code first. Fix the ` +
+        `real ones, with a test where the repo tests that area, and leave a wrong one alone, saying why. ` +
+        `Then run the repo's full gate and amend, so the branch stays ONE commit. If no finding is real, ` +
+        `change nothing and return the commit as it stands.\n\n` +
+        `Do NOT merge anything, do NOT touch ${featureBranch}, and do NOT close or comment on the issue. ` +
+        `${EXIT_STATUS} Return the summary below, updated for what you changed, and gateGreenSha, the ` +
+        `commit the full gate last exited 0 on, or omit it if it never did.\n\n` +
+        `Findings:\n${list}\n\nSub-task:\n${r.body}\n\nSummary so far:\n${r.summary}`,
+      { phase: 'Review', schema: REVIEW_FIX_SCHEMA, label: `review-fix:${r.number}`, model: 'sonnet' }
+    )
+    if (uncommitted(fix, r.cutFrom)) return
+    r.commitSha = fix.commitSha
+    r.summary = fix.summary
+    r.gateGreenSha = fix.gateGreenSha ?? r.gateGreenSha
+    r.review = `Found:\n${list}\n\nOutcome: ${fix.outcome}`
+  })
+
   // Serial integration, one agent per sub-task. The rebase runs in the sub-task's OWN worktree, so a
   // conflict stops there and the run's worktree never holds a half-finished rebase. Nothing in this
   // loop may dereference an unchecked value: it runs outside pool()'s containment, so a TypeError
@@ -418,6 +524,8 @@ while (round < MAX_ROUNDS) {
     `Land ONE sub-task branch onto ${featureBranch} with the land-local skill, in its caller-driven mode ` +
     `(its "When a caller drives it" section): read ~/.claude/skills/land-local/SKILL.md and follow it ` +
     `exactly. You are the only agent writing to ${featureBranch} right now.\n\n` +
+    `First, before the skill: if the worktree has uncommitted changes, or the branch has no commit beyond ` +
+    `${featureBranch}, return status="failed" saying which. Land nothing, close nothing, remove nothing.\n\n` +
     `- branch: ${r.branch}\n- worktree: ${r.worktreePath}\n- base: ${featureBranch} (local; rebase onto ` +
     `it, never onto origin)\n- checkout: ${repoPath} — where ${featureBranch} is checked out. It is not ` +
     `the primary clone; fast-forward HERE and nowhere else.\n- issue: #${r.number} — ` +
@@ -427,12 +535,12 @@ while (round < MAX_ROUNDS) {
         `${featureBranch} but not yet on trunk. `
       : `CLOSE it on land, even though the base is not trunk: this tracker has no status between open ` +
         `and closed, and it unblocks dependents on close. `) +
-    `Comment first with the commit link and the summary below.\n\n` +
+    `Comment first with the commit link, and the summary and review below.\n\n` +
     (resumeSha
       ? `A resolver already finished this branch's conflicted rebase. RESUME at the skill's §4 with ` +
         `pre-rebase SHA ${resumeSha}.\n\n`
       : r.gateGreenSha
-        ? `- greenSha: ${r.gateGreenSha} — the implementer's last green full gate.\n`
+        ? `- greenSha: ${r.gateGreenSha} — the last green full gate on this work.\n`
         : '') +
     `- fullGateOwed: true — this run gates ${featureBranch} in full, every layer included, once all ` +
     `sub-tasks have landed.\n\n` +
@@ -440,7 +548,7 @@ while (round < MAX_ROUNDS) {
     `never an invented fallback, never a "git checkout" to make HEAD match. Map the skill's outcome to ` +
     `status: landed (with the base's new tip as commitSha, the gate rung, and owedLayers), conflict (with ` +
     `conflictPaths and preRebaseSha — leave the rebase in progress for the resolver), targetBroken, red, ` +
-    `or residue (with what failed as reason). Never push and never open a PR.\n\nsummary: ${r.summary}\n/code-review: ${r.review}`
+    `or residue (with what failed as reason). Never push and never open a PR.\n\nsummary: ${r.summary}\nindependent review: ${r.review}`
   const stall = (r, reason) =>
     tryAgent(
       `Sub-task #${r.number} in ${repo} did not land on ${featureBranch}: ${reason}\n\n` +
@@ -476,7 +584,8 @@ while (round < MAX_ROUNDS) {
         title: r.title,
         summary: r.summary,
         commitSha: outcome.commitSha,
-        model: r.estimatedComplexity === 'simple' ? 'haiku' : 'sonnet',
+        review: r.review,
+        model: r.model ?? (r.estimatedComplexity === 'simple' ? 'haiku' : 'sonnet'),
         gate: outcome.gate ?? 'full',
         owedLayers: outcome.owedLayers ?? [],
       })
@@ -535,9 +644,9 @@ The Spec rulebook string, from the epic's body fetched fresh from the tracker:
 
 ```
 The spec for this branch is epic #<epic>. Each sub-issue's own acceptance criteria were already
-checked against its diff by that implementer's /code-review, so attack the gap between the EPIC's
+checked against its diff by an independent reviewer, so attack the gap between the EPIC's
 criteria and the diff — an epic AC that no code satisfies is a Spec defect even when every
-sub-issue closed.
+sub-issue closed. Sub-issue #<c> went unreviewed: check its own criteria too.
 
 ## Epic #<epic>: <title>
 <body and acceptance criteria>
@@ -545,6 +654,8 @@ sub-issue closed.
 Sub-issues #<a>, #<b> did NOT land and are tracked separately as escalations. An epic criterion
 unmet only because one of them stalled is not a Spec defect — do not report it.
 ```
+
+Drop the unreviewed sentence when no `landed[].review` says the review did not run.
 
 Fetch the epic from the tracker; never substitute act 1's `summary` or `review` fields. They are
 the authors' account of their own work, agree with the code by construction, and are exactly what
@@ -972,7 +1083,7 @@ const discrepancies = await tryAgent(
   `Judge epic #${epic} in ${repo} against what actually landed on ${featureBranch}.\n\n` +
     `THE EPIC IS THE STANDARD. Read its title, body, and acceptance criteria, and answer one question: ` +
     `does what landed deliver what the epic asked for? Your altitude is the whole branch. Each ` +
-    `sub-issue's ACs were checked against its diff by its implementer's /code-review, and a Spec lens ` +
+    `sub-issue's ACs were checked against its diff by an independent reviewer, and a Spec lens ` +
     `already checked each epic AC line by line — do not re-report either. What only you can see is the ` +
     `decomposition gap: an epic requirement no sub-issue ever covered is invisible to anyone reading ` +
     `sub-issues, because it is missing from all of them. That is the single most valuable thing you ` +
@@ -1111,7 +1222,7 @@ if (buildHitl.length) {
   md.push(buildHitl.map((h) => `- #${h.number} ${h.title} — ${h.reason}`).join('\n'))
 }
 if (buildFailed.length) {
-  md.push(`**Sub-tasks whose agent died** (work may survive on their branches):`)
+  md.push(`**Sub-tasks never finished** (work may survive in their worktrees):`)
   md.push(buildFailed.map((h) => `- #${h.number} ${h.title} — ${h.reason}`).join('\n'))
 }
 if (fixHitl.length || fixFailed.length) {
@@ -1230,14 +1341,25 @@ hand the same findings to fixers again.
 ## Notes on the design choices baked into these templates
 
 - **Review runs at two grains, and the expensive one runs once.** The first design put an Opus
-  reviewer on each sub-task's diff; the next removed per-sub-task review entirely and had the
-  implementer skip `/implement`'s own `/code-review`. Both priced review wrong. A per-sub-task review
-  cannot see the other sub-tasks, so the one class of defect a parallel fleet reliably produces — the
-  interaction between two independently-correct changes — needs the assembled branch, and
-  `adversarial-code-review` there is the costly five-lens attack + refute pass, so it runs exactly
-  once. But the sub-issue's own ACs and the repo's standards are cheapest to check where the author
-  still holds the context and the fix is one edit away, so `/code-review` stays inside `/implement`.
-  It also takes sub-issue AC coverage off the Spec lens, which is why that lens reads the epic alone.
+  reviewer on each sub-task's diff; the next removed per-sub-task review entirely. Both priced
+  review wrong. A per-sub-task review cannot see the other sub-tasks, so the one class of defect a
+  parallel fleet reliably produces — the interaction between two independently-correct changes —
+  needs the assembled branch, and `adversarial-code-review` there is the costly five-lens attack +
+  refute pass, so it runs exactly once. But the sub-issue's own ACs and the repo's standards are
+  cheapest to check on one small diff, before anything is built on top of it, so each sub-task gets
+  one reviewer and, when it finds something, one fixer. It also takes sub-issue AC coverage off the
+  Spec lens, which is why that lens reads the epic alone.
+- **The script spawns the reviewer, because an implementer cannot.** A third design left
+  `/code-review` to the implementer, inside `/implement`. But an agent started by `agent()` has no
+  `Agent` tool, not even a deferred one (seen on Claude Code 2.1.358), and `/code-review` works by
+  spawning two. Every implementer of a live run therefore reviewed its own code inline, and only the
+  text of its `review` field said so. A skill that fans out can't run inside `agent()`: make its
+  fan-out a stage of the script, or tell the agent to do the axes itself, as the reviewer is told here.
+- **A result is not a commit.** An implementer once returned the base SHA and a summary of unfinished
+  work, with 35 files uncommitted; an integrator given that branch has nothing to land and an issue it
+  is told to close. So the script checks each `status` and SHA, a finisher gets one try at the draft,
+  and what is still uncommitted goes to `failed`. The integrator refuses a dirty worktree or an empty
+  branch as well, since the script only sees what agents report.
 - **The fixed point is a pinned SHA, not a branch name.** `trunk` was hardcoded in an earlier draft,
   which is wrong in any repo that names its integration branch something else — but resolving the name
   correctly is only half the fix. A branch name is a moving reference: if anyone lands on the base
@@ -1320,7 +1442,7 @@ hand the same findings to fixers again.
   still-in-flight round from being re-claimed by a later round's pipeline — assignment doubles as the
   concurrency guard, dependency status doubles as the ordering guard.
 - **The three spec checks sit at different altitudes, and must not be given the same input.** Each
-  implementer's `/code-review` grades its diff against its own sub-issue's ACs. The Spec lens gets the
+  sub-task's reviewer grades its diff against its own sub-issue's ACs. The Spec lens gets the
   **epic** and asks, per epic AC, whether code satisfies it at `path:line`. The discrepancy check gets
   the epic too, but judges its *intent* over the whole branch. An earlier draft fed the Spec lens a
   composite of epic plus every sub-issue; with sub-issue ACs already covered per sub-task, that only

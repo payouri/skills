@@ -17,15 +17,15 @@ The run is **three acts, orchestrator in the loop between each**:
 
 | Act              | What runs                                                              | Who reviews                |
 | ---------------- | ---------------------------------------------------------------------- | -------------------------- |
-| **1. Build**     | Workflow A — discover → claim → implement → integrate, looped           | each implementer, via `/implement`'s own `/code-review` on its diff |
+| **1. Build**     | Workflow A — discover → claim → implement → review → integrate, looped  | one independent reviewer per sub-task, on `/code-review`'s two axes |
 | **2. Attack**    | `adversarial-code-review` over the whole feature branch, all five lenses | 5 attackers + 5 refuters |
 | **3. Repair**    | Workflow B — tiered fixers for every non-refuted finding, discrepancy check, gap fixers, then the epic comment | nobody |
 
-Review runs at **two grains**. `/code-review` is cheap and runs per sub-task, inside `/implement`,
-where the author still holds the context and the sub-issue's ACs are the whole spec: the implementer
-fixes its own findings before it commits. `adversarial-code-review` is expensive and runs **once**,
-on the assembled branch, because a defect that exists only because sub-task #12 and sub-task #17
-landed together is invisible to any per-sub-task reviewer.
+Review runs at **two grains**. The sub-task review is cheap: one agent that did not write the diff
+checks it on `/code-review`'s two axes, Standards and Spec, with the sub-issue's ACs as the whole spec,
+and a fixer closes what it finds before anything lands. `adversarial-code-review` is expensive and
+runs **once**, on the assembled branch, because a defect that exists only because sub-task #12 and
+sub-task #17 landed together is invisible to any per-sub-task reviewer.
 
 **Conflicts are resolved, not escalated, by default.** Whenever a rebase onto the feature branch
 conflicts, a dedicated resolver agent runs the sibling `resolving-merge-conflicts` skill
@@ -92,19 +92,23 @@ Run Workflow A from [REFERENCE.md](REFERENCE.md) § Workflow A. It:
    file footprint → `standard`/Sonnet; a narrow, low-risk, well-specified change → `simple`/Haiku).
 2. Runs **claim → implement** in a pool of `maxParallel` lanes (default 4), so at most that many
    sub-tasks are in flight and a lane refills as one finishes. The implementer runs `/implement` in
-   its caller-driven mode, end to end — including its `/code-review` step on its own diff, fixing
-   every finding it can — then commits one squashed commit on its own `subtask-<n>` branch and
-   **stops there**: it does not merge, does not close.
-3. Barriers, then integrates **serially**, one sub-task branch at a time, each through the sibling
+   its caller-driven mode with the review step off, commits one squashed commit on its own
+   `subtask-<n>` branch and **stops there**: it does not merge, does not close. When it returns with
+   nothing committed, a **finisher** takes over its worktree; work still uncommitted after that is
+   reported as failed.
+3. Barriers, then **reviews** each sub-task's diff with an agent that did not write it. Findings go to
+   a fixer, which amends the one commit. When a review or its fix dies, the review text says so, and
+   the issue comment and `landed[].review` carry it.
+4. Integrates **serially**, one sub-task branch at a time, each through the sibling
    [`land-local`](../land-local/SKILL.md) skill in its caller-driven mode: rebase in the sub-task's worktree,
    hand any conflict to the resolver, re-run the gate on the rebased tip, `--ff-only` merge onto the
    feature branch from the run's worktree, comment on the issue and move it to `landedStatus` (or
    close it when there is none), dispose. Serial because N agents racing one branch ref is how you
    get lost updates and phantom conflicts. Each landing
-   passes the implementer's `gateGreenSha` and `fullGateOwed`, so `/land-local` skips the gate on an
+   passes the sub-task's `gateGreenSha` and `fullGateOwed`, so `/land-local` skips the gate on an
    unchanged tree and scopes it on a changed one.
-4. Loops rounds of discovery until no eligible sub-tasks remain (landing one can unblock another).
-5. Pays the owed gate: one full gate, every layer the repo's docs attach to the epic's diff, on the
+5. Loops rounds of discovery until no eligible sub-tasks remain (landing one can unblock another).
+6. Pays the owed gate: one full gate, every layer the repo's docs attach to the epic's diff, on the
    assembled branch. It changes nothing. A red result goes to the epic comment as a merge blocker.
 
 ## 2. Act 2 — attack
@@ -123,9 +127,9 @@ call. Hand it:
   branch, and halting here leaves the branch unreviewed as well as unexplained.
 - **Lenses**: all five — Bugs, Maintainability, Security, Standards, Spec.
 - **Spec rulebook**: the **epic**, its body and acceptance criteria fetched fresh from the tracker
-  (the string is in REFERENCE.md § Act 2). Each implementer's `/code-review` already graded its diff
-  against its own sub-issue's ACs. Name the sub-issues that did not land, so the lens ignores the
-  epic criteria only they would have met.
+  (the string is in REFERENCE.md § Act 2). Act 1's reviewers already graded each diff against its own
+  sub-issue's ACs; name any sub-issue whose review died, so the lens covers its ACs too. Name also the
+  sub-issues that did not land, so the lens ignores the epic criteria only they would have met.
 
 Its flat verdict list is Workflow B's `findings`, verbatim.
 
@@ -133,7 +137,7 @@ Its flat verdict list is Workflow B's `findings`, verbatim.
 
 Each check compares code to intent at a different grain, and none replaces another:
 
-|  | **`/code-review` Spec axis** (act 1) | **Spec lens** (act 2) | **Discrepancy check** (act 3) |
+|  | **Sub-task review, Spec axis** (act 1) | **Spec lens** (act 2) | **Discrepancy check** (act 3) |
 | --- | --- | --- | --- |
 | Judges against | the sub-issue's ACs | the epic's ACs | the epic's **intent** |
 | Grain | one sub-task's diff | line-level on the branch, `path:line` | whole branch |
@@ -198,12 +202,17 @@ reads as in-progress and gets skipped by later rounds on the assignee alone.
 
 ## 4. Hard rules every act must enforce
 
-- **Each grain has its reviewer.** Implementers run `/implement`'s `/code-review` on their own diff
-  and fix what it finds. Attackers attack a branch they didn't write. Fixers fix findings they didn't
-  raise.
+- **No author is its own reviewer.** A sub-task's diff is reviewed by an agent that did not write it.
+  Attackers attack a branch they didn't write. Fixers fix findings they didn't raise.
 - **`adversarial-code-review` runs once, in act 2, over the assembled branch** — never per sub-task,
   never from inside an implementer or fixer. It is the expensive pass, and per sub-task it is blind
   to interaction defects anyway.
+- **The script spawns every agent.** An agent started by `agent()` has no `Agent` tool, so a skill that
+  fans out into sub-agents, such as `/code-review`, silently shrinks to one agent doing it all inline.
+  Its fan-out has to be a stage of the script.
+- **Only committed work reaches the integrator.** An agent that returns is not an agent that committed:
+  the script checks the status and the SHA, and the integrator refuses a dirty worktree or a branch
+  with no commit beyond the feature branch.
 - **One worktree per sub-task and per fix group**, removed once its branch has landed. Never shared
   between two units of work running concurrently.
 - **Only the integrator writes to the feature branch**, and only serially, in the run's own worktree,
@@ -275,8 +284,8 @@ tracker did not allow it and you hold the open sub-tasks that stopped it.
 
 Once act 3 and the delivery are done, give the user exactly five sections:
 
-- **Landed** — sub-tasks that reached the feature branch, with the model tier each used, and every
-  conflict the resolver settled with its trade-offs.
+- **Landed** — sub-tasks that reached the feature branch, with the model tier each used, any whose
+  `review` says the review or its fix died, and every conflict the resolver settled with its trade-offs.
 - **Review** — per-lens tally (`Bugs 2 confirmed / 1 plausible / 3 refuted · Security 0 / 0 / 2`),
   then every non-refuted finding and whether its fix landed. Never rerank findings across lenses:
   the separation is what stops a loud Maintainability haul from burying the one Bugs blocker.

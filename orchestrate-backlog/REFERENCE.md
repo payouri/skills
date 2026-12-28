@@ -278,10 +278,11 @@ while (round < MAX_ROUNDS) {
     const review = await tryAgent(
       `Reviewing issue #${task.number} in ${repo}. Use the SAME worktree the implementer used — do not ` +
         `create a new one: ${impl.worktreePath}, branch ${impl.branch}. You did not write this code. Read the ` +
-        `handoff below, then run /code-review against the base commit ${claim.baseSha} (its Standards axis and ` +
-        `its Spec axis — the Spec axis is where you compare the issue's acceptance criteria to what was ` +
-        `actually delivered). Fix any findings yourself; the implementer gets no second pass. Report what the ` +
-        `Spec axis found in the discrepancies field: specified-but-undelivered, delivered-but-unspecified, or ` +
+        `handoff below, then review the diff against the base commit ${claim.baseSha} as ` +
+        `~/.claude/skills/code-review/SKILL.md describes, applying both its axes yourself, one after the ` +
+        `other, since you cannot spawn its sub-agents: Standards, then Spec (where you compare the issue's ` +
+        `acceptance criteria to what was actually delivered). Fix any findings yourself; the implementer ` +
+        `gets no second pass. Report what the Spec axis found in the discrepancies field: specified-but-undelivered, delivered-but-unspecified, or ` +
         `diverging from intent, or "none".\n\n` +
         `The worktree may already hold uncommitted changes from an earlier reviewer that was killed mid-fix. ` +
         `Do not trust or blindly commit them: review the full diff against ${claim.baseSha} as if you were ` +
@@ -518,7 +519,7 @@ survive — recover, don't restart:
   judgment the whole design leans on is the stage whose depth is least under the script's control.
   `model: 'opus'` is already pinned for exactly that reason; leaving `effort` floating undoes half of it.
   So state it. `medium` is the right default because the reviewer is mostly *driving a defined
-  procedure* — `/code-review`'s two axes, which fan out into their own sub-agents — rather than reasoning
+  procedure* — `/code-review`'s two axes, one after the other — rather than reasoning
   open-endedly from scratch, and Opus at `medium` clears that bar comfortably.
   It is a **floor, not a ceiling**: raise it to `'xhigh'` or `'max'` for a backlog whose issues are
   security-sensitive, concurrency-heavy, or touching a core public API, where the adversarial read is
@@ -526,6 +527,10 @@ survive — recover, don't restart:
   `agent()` call's cache key, so adding it to a run you intend to `resumeFromRunId` re-runs every review
   live instead of replaying it.
 
+- **The reviewer applies both axes itself.** `/code-review` spawns one sub-agent per axis, but an agent
+  started by `agent()` has no `Agent` tool (seen on Claude Code 2.1.358), so the prompt says so rather
+  than leave the reviewer to discover it. The review stays independent, since the reviewer did not
+  write the diff; only the separation between the two axes is lost.
 - **A hand-rolled pool, not `pipeline()`.** `pipeline()` runs every item concurrently up to
   Workflow's own cap (`min(16, cores-2)`), which would put 16 issues in flight — the opposite of a
   4-task limit. The pool keeps per-item stage chaining (claim → implement → review runs sequentially

@@ -92,7 +92,8 @@ entry point.
 - **Implementer never reviews its own work.** It implements via `/implement` (skipping that skill's
   built-in "now run /code-review" step), writes a handoff via `/handoff`, and stops.
 - **Reviewer is a different agent, always on Opus**, starting only from the implementer's handoff.
-  `/code-review`'s Spec axis _is_ the per-issue discrepancy check, so there is no separate
+  It applies `/code-review`'s two axes itself, because an agent started by a script cannot spawn that
+  skill's sub-agents. The Spec axis _is_ the per-issue discrepancy check, so there is no separate
   discrepancy stage; it fixes findings itself, and the implementer gets no second pass.
 - **At most `maxParallel` (default 4) issues in flight**, via the script's explicit pool.
   `pipeline()`/`parallel()` alone would run up to Workflow's own cap of ~16.
