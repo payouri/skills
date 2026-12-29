@@ -17,6 +17,7 @@ A collection of agent skills.
 - [research-dossier](research-dossier/SKILL.md) — Compile any topic into an evidence-graded dossier (guide, rulebook, sources) filed under one directory of the research repo and summarised in its README.
 - [craft-variants](craft-variants/SKILL.md) — Generate several radically different, high-craft UI directions on one route, switchable live in the browser, then fold the winner up to production quality.
 - [ui-grill](ui-grill/SKILL.md) — Grill the user relentlessly about a frontend/UI need until every design decision is crisp, then produce a confirmed design brief. Self-contained fusion of `grilling`'s interrogation discipline and `impeccable shape`'s UI-discovery structure.
+- [shape-ticket](shape-ticket/SKILL.md) — Take a frontend ticket through `impeccable shape`, rewrite its body with the confirmed brief, and move it to `ready-for-agent`. Needs `impeccable`, which is not in this repo. Written in French.
 
 The two orchestrators are siblings and share their failure-handling design — read both before changing either.
 
@@ -50,4 +51,5 @@ ln -s "$PWD/reconcile"                  ~/.claude/skills/reconcile
 ln -s "$PWD/resolving-merge-conflicts"  ~/.claude/skills/resolving-merge-conflicts
 ln -s "$PWD/craft-variants"             ~/.claude/skills/craft-variants
 ln -s "$PWD/ui-grill"                   ~/.claude/skills/ui-grill
+ln -s "$PWD/shape-ticket"               ~/.claude/skills/shape-ticket
 ```
