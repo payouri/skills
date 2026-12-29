@@ -38,6 +38,11 @@ judges the conflict **unresolvable** — the criteria are in REFERENCE.md's reso
   convention it documents (sub-issue API, checklist fallback, claim/close commands). If the file is
   absent, default to plain GitHub issues via `gh` (epic = one issue, sub-tasks = child issues linked
   in the body, no native sub-issue assumption).
+- Find the **gate the repo specifies**, as [`land-local`'s GATE.md](../land-local/GATE.md) says: read
+  `AGENTS.md`, `CLAUDE.md`, and `CLAUDE.local.md` in the primary checkout. Sub-agents work in worktrees,
+  where the git-ignored local files are missing, so the script's `GATE_RULE` sends every agent that
+  runs checks to the same files. When a local file changes the gate, add what it says to `GATE_RULE`,
+  so no agent depends on finding it.
 - Resolve the **landed status**: the status the tracker uses for work that is done and validated
   but not yet released, such as a ClickUp `validated` sitting before `released`. A sub-task that
   lands on the feature branch moves there, because it has met its contract but has not reached the
@@ -108,7 +113,7 @@ Run Workflow A from [REFERENCE.md](REFERENCE.md) § Workflow A. It:
    passes the sub-task's `gateGreenSha` and `fullGateOwed`, so `/land-local` skips the gate on an
    unchanged tree and scopes it on a changed one.
 5. Loops rounds of discovery until no eligible sub-tasks remain (landing one can unblock another).
-6. Pays the owed gate: one full gate, every layer the repo's docs attach to the epic's diff, on the
+6. Pays the owed gate: one full gate, as the repo defines it, every layer the repo's docs attach to the epic's diff, on the
    assembled branch. It changes nothing. A red result goes to the epic comment as a merge blocker.
 
 ## 2. Act 2 — attack

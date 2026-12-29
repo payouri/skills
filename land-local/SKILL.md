@@ -109,6 +109,11 @@ The gate is there to catch what the rebase broke: a rebase onto work that landed
 code that passed in isolation. Run as much of the repo's gate as the rebase could have broken, on the
 **rebased** tip.
 
+**The repo says what its gate is.** Before choosing a command, read its agent instructions as
+[GATE.md](GATE.md) lists them: `AGENTS.md`, `CLAUDE.md`, and `CLAUDE.local.md` in the primary checkout.
+A gate they specify replaces the defaults below. When it is a scoped command, that command is what
+"full gate" means in this skill.
+
 **Read the exit status, never the output.** Send each run to a log and read its status in the same
 command, then read the log's tail:
 
@@ -133,7 +138,7 @@ recover the first one's status doubles the cost of the gate.
    the instructions give, `<base>..HEAD` when they give none, per [GATE.md](GATE.md). Under the
    repo's licence, report who it says pays the full gate (CI on the pushed commit, a wide check on
    the branch's final tip).
-3. **Full.** The repo's whole gate, plus every extra layer its docs attach to what the diff touches
+3. **Full.** The gate the repo names as its own, plus every extra layer its docs attach to what the diff touches
    (end-to-end, integration). This is the default: it applies whenever rung 1 or 2 does not clearly
    fit, and [GATE.md](GATE.md) lists the diffs that force it even when rung 2 is licensed. Report
    every layer rung 2 leaves out as owed.

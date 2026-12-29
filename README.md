@@ -27,6 +27,8 @@ Both orchestrators run `implement` per unit of work in its caller-driven mode; l
 
 `deliver` runs `implement` to build and reads `land-local`'s `GATE.md` to find the gate; link all three.
 
+`implement` and both orchestrators read that `GATE.md` too, so that a gate the repo specifies in its `AGENTS.md`, `CLAUDE.md` or `CLAUDE.local.md` replaces their defaults. Link `land-local` with them.
+
 `land-local` hands rebase conflicts to `resolving-merge-conflicts`; link both.
 
 `orchestrate-implementation` runs `adversarial-code-review` as its act 2, so linking the orchestrator

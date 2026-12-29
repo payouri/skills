@@ -29,6 +29,11 @@ yourself reaching for `Edit`/`Write`/`git commit` on the target repo, stop: that
   Follow whatever conventions they document — in particular the **actual label string** for the
   AFK-ready triage role, which may not literally be `ready-for-agent`. If those files are absent,
   default to plain GitHub issues via `gh` and the literal labels `ready-for-agent` / `epic`.
+- Find the **gate the repo specifies**, as [`land-local`'s GATE.md](../land-local/GATE.md) says: read
+  `AGENTS.md`, `CLAUDE.md`, and `CLAUDE.local.md` in the primary checkout. Sub-agents work in worktrees,
+  where the git-ignored local files are missing, so the script's `GATE_RULE` sends every agent that
+  runs checks to the same files. When a local file changes the gate, add what it says to `GATE_RULE`,
+  so no agent depends on finding it.
 - Read `git status --porcelain` in two halves. **Modified or staged tracked files: stop.** That work
   is the human's, a fleet running alongside it makes the result unreadable, and under
   [LANDING.md](LANDING.md) it also makes `merge --ff-only` refuse. **Untracked-only:** say what you

@@ -50,7 +50,13 @@ then the visible layer on top of it; a component earns tests only for logic of i
 
 ## 2. Verify
 
-Run typechecking regularly, single test files regularly, and the full test suite once at the end.
+Look first for a gate the repo specifies: read its `AGENTS.md`, `CLAUDE.md` and `CLAUDE.local.md`, and
+the testing docs they point to, as [land-local's GATE.md](../land-local/GATE.md) describes. Git ignores
+`CLAUDE.local.md`, so from a worktree read it in the primary checkout, the first entry of
+`git worktree list`. What they say to run, when, and how often replaces the default below.
+
+By default, run typechecking regularly, single test files regularly, and the full test suite once at
+the end.
 
 ## 3. Review
 

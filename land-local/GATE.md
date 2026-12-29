@@ -5,13 +5,29 @@ repo, and when the repo says nothing, the answer is the full gate.
 
 ## Where the gate is written
 
-Read, in this order, until the gate is named: `CLAUDE.md`, `AGENTS.md`, `CONTRIBUTING.md`, the
-README's development section, then the task runner (`package.json` scripts, `Makefile`, `justfile`,
-`Taskfile.yml`, `pyproject.toml`, `Cargo.toml` aliases). Look for four things:
+Read **all** of the repo's agent instructions first, even once one of them has named a gate, because
+a later one can narrow or replace it:
+
+- `AGENTS.md` and `CLAUDE.md`, at the root and in each folder the diff touches, with the files they
+  import (`@file`) or link to for testing;
+- `CLAUDE.local.md`, `AGENTS.local.md` and the like. Git ignores them, so a worktree does not have
+  them: read them in the primary checkout, the first entry of `git worktree list`;
+- `.claude/rules/` when it exists.
+
+Where two disagree, the local file wins over the shared one, and the nearer folder over the root.
+Only when none of them names a gate, go on to `CONTRIBUTING.md`, the README's development section,
+then the task runner (`package.json` scripts, `Makefile`, `justfile`, `Taskfile.yml`,
+`pyproject.toml`, `Cargo.toml` aliases). A script named `check` or `test` never overrides what the
+instructions say to run. Look for five things:
 
 - **The full gate**: the one command the repo runs before calling work done, often named `check`,
   `ci`, `verify` or `test`. When the docs name one, use it as written, setup steps included (a PATH, a
-  wrapper script, an install in a fresh worktree).
+  wrapper script, an install in a fresh worktree). Some repos name a scoped command as their gate and
+  leave the whole suite to CI. That command **is** then the full gate, wherever these skills say
+  "full gate" or "full test suite": its exit 0 makes a `greenSha`, running it is rung 3, and the
+  whole suite runs only if the user asks for it.
+- **When and how often to run it**: which checks go with which moment (while building, once at the
+  end, on a landing), and what the repo says not to run. Follow it as closely as the command itself.
 - **The layer rule**: which extra layer goes with which kind of change, such as "end-to-end when the
   UI or the CLI changes" or "integration when the server changes". Apply it to the files in
   `<base>..HEAD`.
@@ -44,6 +60,8 @@ Run these whole, beside the scoped tests, because they judge the repo as one pie
 cheap: lint, format, typecheck, and any static check the gate chains before its tests.
 
 ## Diffs that force the full gate
+
+The full gate here is still the one found above, so a repo whose gate is a scoped command runs that.
 
 Escalate from rung 2 to rung 3 when the diff touches any of:
 

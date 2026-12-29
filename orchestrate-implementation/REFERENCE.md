@@ -230,6 +230,16 @@ const LANES = Math.max(1, Math.min(8, maxParallel || 4))
 // The base branch may be called anything, so the protected set is "the usual names, plus whatever
 // this repo actually integrates into". featureBranch must be neither.
 const PROTECTED_BRANCHES = ['trunk', 'main', 'master', baseBranch].filter(Boolean)
+
+// Said to every agent that runs checks. A worktree has no CLAUDE.local.md, and "full gate" alone sends an
+// agent to the widest script in package.json even when the repo's instructions say to run less.
+const GATE_RULE =
+  `The repo decides what its gate is. Before running any check, read ~/.claude/skills/land-local/GATE.md and ` +
+  `find the gate as it says: AGENTS.md and CLAUDE.md, then CLAUDE.local.md in the primary checkout (the first ` +
+  `entry of git worktree list), since git ignores it and your worktree does not have it. Run what they specify, ` +
+  `when and as often as they say. If they name a scoped command as the gate, "the full gate" means that command, ` +
+  `and you do not run the whole suite.`
+
 if (!epic || !repo || !repoPath || !featureBranch || !baseSha) {
   throw new Error(
     `orchestrate-implementation requires epic, repo, repoPath, featureBranch, baseSha — got ` +
@@ -311,7 +321,7 @@ const resolvePrompt = ({ worktreePath, branch, intent, conflictPaths }) =>
   `If unresolvable: git -C ${worktreePath} rebase --abort, and return verdict="unresolvable" naming the ` +
   `hunk and the criterion it met. Otherwise carry the skill through to its end — every hunk resolved, ` +
   `checks green, GIT_EDITOR=true git rebase --continue, the branch still ONE commit with the trade-off ` +
-  `notes in its message — and return verdict="resolved" with the trade-offs and the checks that ran.`
+  `notes in its message — and return verdict="resolved" with the trade-offs and the checks that ran.\n\n${GATE_RULE}`
 
 // What every agent that commits to a sub-task branch is told about its exit, and the check on it. An
 // agent can return a tidy result with nothing committed, so its status is not taken alone: the SHA must
@@ -413,7 +423,7 @@ while (round < MAX_ROUNDS) {
         `a serial integrator does all of that after you finish. ` +
         `Return what the skill's "Done when" names: the commit SHA and the summary. ${EXIT_STATUS} Also ` +
         `return gateGreenSha: the commit the repo's full gate (the one its docs run before calling work ` +
-        `done) last exited 0 on, read from its exit status, never from piped output. Omit it if it never did.`,
+        `done) last exited 0 on, read from its exit status, never from piped output. Omit it if it never did. ${GATE_RULE}`,
       {
         phase: 'Implement',
         schema: IMPLEMENT_SCHEMA,
@@ -440,7 +450,7 @@ while (round < MAX_ROUNDS) {
         `- §3 review: OFF. A separate reviewer agent handles it.\n\n` +
         `Do NOT merge anything, do NOT touch ${featureBranch}, and do NOT close or comment on the issue. ` +
         `${EXIT_STATUS} Return gateGreenSha, the commit the repo's full gate last exited 0 on, or omit it ` +
-        `if it never did.\n\nThe implementer's report:\n${impl.summary}`,
+        `if it never did. ${GATE_RULE}\n\nThe implementer's report:\n${impl.summary}`,
       { phase: 'Implement', schema: IMPLEMENT_SCHEMA, label: `finish:${task.number}`, model: 'opus', effort: 'medium' }
     )
     if (uncommitted(finished, claim.baseSha)) {
@@ -504,7 +514,7 @@ while (round < MAX_ROUNDS) {
         `change nothing and return the commit as it stands.\n\n` +
         `Do NOT merge anything, do NOT touch ${featureBranch}, and do NOT close or comment on the issue. ` +
         `${EXIT_STATUS} Return the summary below, updated for what you changed, and gateGreenSha, the ` +
-        `commit the full gate last exited 0 on, or omit it if it never did.\n\n` +
+        `commit the full gate last exited 0 on, or omit it if it never did. ${GATE_RULE}\n\n` +
         `Findings:\n${list}\n\nSub-task:\n${r.body}\n\nSummary so far:\n${r.summary}`,
       { phase: 'Review', schema: REVIEW_FIX_SCHEMA, label: `review-fix:${r.number}`, model: 'sonnet' }
     )
@@ -619,8 +629,8 @@ if (landed.length) {
   finalGate =
     (await tryAgent(
       `Run the full validation gate of the repo at ${repoPath}, on the tip of ${featureBranch} as it ` +
-        `stands. Read the land-local skill's GATE.md (~/.claude/skills/land-local/GATE.md) to find the gate and the ` +
-        `repo's rule for extra layers, then run the full gate plus every layer that rule attaches to the ` +
+        `stands. ${GATE_RULE} Find the repo's rule for extra layers there too, then run ` +
+        `the full gate plus every layer that rule attaches to the ` +
         `files in git diff ${baseSha}...HEAD` +
         (owed.length ? `, at least these, which earlier landings deferred: ${owed.join(', ')}` : '') +
         `. Read each run's exit status, never piped output. Change nothing: no fix, no commit, no checkout, ` +
@@ -821,6 +831,16 @@ try {
 const { epic, repo, repoPath, featureBranch, baseBranch, baseSha, findings, build, maxParallel, retryAfterMs } = input ?? {}
 const LANES = Math.max(1, Math.min(8, maxParallel || 4))
 const PROTECTED_BRANCHES = ['trunk', 'main', 'master', baseBranch].filter(Boolean)
+
+// Said to every agent that runs checks. A worktree has no CLAUDE.local.md, and "full gate" alone sends an
+// agent to the widest script in package.json even when the repo's instructions say to run less.
+const GATE_RULE =
+  `The repo decides what its gate is. Before running any check, read ~/.claude/skills/land-local/GATE.md and ` +
+  `find the gate as it says: AGENTS.md and CLAUDE.md, then CLAUDE.local.md in the primary checkout (the first ` +
+  `entry of git worktree list), since git ignores it and your worktree does not have it. Run what they specify, ` +
+  `when and as often as they say. If they name a scoped command as the gate, "the full gate" means that command, ` +
+  `and you do not run the whole suite.`
+
 if (!epic || !repo || !repoPath || !featureBranch || !baseSha || !Array.isArray(findings)) {
   throw new Error(
     `repair requires epic, repo, repoPath, featureBranch, baseSha, findings[] — got ${JSON.stringify(args)} (typeof ${typeof args}).`
@@ -885,7 +905,7 @@ const resolvePrompt = ({ worktreePath, branch, intent, conflictPaths }) =>
   `If unresolvable: git -C ${worktreePath} rebase --abort, and return verdict="unresolvable" naming the ` +
   `hunk and the criterion it met. Otherwise carry the skill through to its end — every hunk resolved, ` +
   `checks green, GIT_EDITOR=true git rebase --continue, the branch still ONE commit with the trade-off ` +
-  `notes in its message — and return verdict="resolved" with the trade-offs and the checks that ran.`
+  `notes in its message — and return verdict="resolved" with the trade-offs and the checks that ran.\n\n${GATE_RULE}`
 
 // Only CONFIRMED and PLAUSIBLE are repaired. REFUTED is dead. UNJUDGED means the refuter died before
 // verdicting it — nothing has vetted the claim, so it is reported to the human, never handed to a
@@ -959,10 +979,10 @@ async function repairRound(items, cfg) {
         `Items, all in ${g.file}:\n${renderItems(g.items)}\n\n` +
         `${cfg.method} If a fix needs an irreversible or high-blast-radius action, or would require ` +
         `redesigning something the epic did not ask you to redesign, skip it and set hitl.triggered=true.\n\n` +
-        `When done, squash to ONE commit on ${g.slug}, run whatever test/lint command the repo documents, ` +
+        `When done, squash to ONE commit on ${g.slug}, run the repo's gate, ` +
         `and return the SHA, the ids you fixed, and the ids you skipped with reasons. If what you ran was ` +
         `the repo's full gate and it exited 0, return that commit as gateGreenSha; read the exit status, ` +
-        `never piped output.`,
+        `never piped output. ${GATE_RULE}`,
       { phase: cfg.phases.fix, schema: FIX_SCHEMA, label: `fix:${g.slug}`, model: tierFor(g.key) }
     )
   )

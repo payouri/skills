@@ -120,6 +120,15 @@ if (!repo || !readyLabel || !epicLabel) {
 const LANES = Math.max(1, Math.min(8, maxParallel || 4))
 const PROTECTED_BRANCHES = ['trunk', 'main', 'master']
 
+// Said to every agent that runs checks. A worktree has no CLAUDE.local.md, and "full gate" alone sends an
+// agent to the widest script in package.json even when the repo's instructions say to run less.
+const GATE_RULE =
+  `The repo decides what its gate is. Before running any check, read ~/.claude/skills/land-local/GATE.md and ` +
+  `find the gate as it says: AGENTS.md and CLAUDE.md, then CLAUDE.local.md in the primary checkout (the first ` +
+  `entry of git worktree list), since git ignores it and your worktree does not have it. Run what they specify, ` +
+  `when and as often as they say. If they name a scoped command as the gate, "the full gate" means that command, ` +
+  `and you do not run the whole suite.`
+
 // `agent()` returns null — it does NOT throw — when a subagent dies on a terminal API error after its
 // own internal retries. A provider-side 529 overload takes out every in-flight agent at once, so this
 // is a fleet-wide event, not a per-task fluke: re-spawning immediately just hands the overloaded server
@@ -259,7 +268,7 @@ while (round < MAX_ROUNDS) {
         `"Closes"/"Fixes"/"Resolves", which would close the issue the moment this reaches the default ` +
         `branch and this fleet leaves integration to a human. Then invoke /handoff to write a handoff ` +
         `document (what you built, key decisions, where the diff is). Return the handoff text and the ` +
-        `commit SHA.`,
+        `commit SHA.\n\n${GATE_RULE}`,
       {
         phase: 'Implement',
         schema: IMPLEMENT_SCHEMA,
@@ -288,7 +297,7 @@ while (round < MAX_ROUNDS) {
         `Do not trust or blindly commit them: review the full diff against ${claim.baseSha} as if you were ` +
         `first to see it, and re-run the repo's validation gate before reporting success. Read its exit ` +
         `status, never piped output, and return the commit it exited 0 on as gateGreenSha (a later ` +
-        `landing skips its own gate when the tree is unchanged).\n\n` +
+        `landing skips its own gate when the tree is unchanged). ${GATE_RULE}\n\n` +
         `ABSOLUTE CONSTRAINTS — the whole point of this fleet:\n` +
         `- Do NOT merge, rebase onto trunk, fast-forward, cherry-pick, push, or open a PR. Nothing leaves ` +
         `${impl.branch}. If you feel the urge to integrate, that is the human's job, not yours.\n` +

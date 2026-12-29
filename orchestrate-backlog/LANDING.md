@@ -88,7 +88,8 @@ the task is `landed=false` with HITL. Otherwise it carries the skill to its end 
 trade-offs, and a fresh `/land-local` call **resumes at its §4 with the pre-rebase SHA**, so a red gate
 still resets the branch to where the fleet left it rather than to the resolved tree.
 
-A resolver prompt, adapted from `orchestrate-implementation`'s:
+A resolver prompt, adapted from `orchestrate-implementation`'s. `GATE_RULE` is the constant from
+[REFERENCE.md](REFERENCE.md)'s script:
 
 ```js
 const resolvePrompt = ({ number, title, worktreePath, conflictPaths }) =>
@@ -106,7 +107,7 @@ const resolvePrompt = ({ number, title, worktreePath, conflictPaths }) =>
   `destructive code. If unresolvable: git -C ${worktreePath} rebase --abort, and return ` +
   `verdict="unresolvable" naming the hunk and the criterion. Otherwise finish the skill — checks green, ` +
   `GIT_EDITOR=true git rebase --continue, still ONE commit with the trade-off notes in its message — and ` +
-  `return verdict="resolved" with the trade-offs and the checks that ran.`
+  `return verdict="resolved" with the trade-offs and the checks that ran.\n\n${GATE_RULE}`
 // call with { schema: RESOLVE_SCHEMA, model: 'opus', effort: 'medium' }
 // RESOLVE_SCHEMA: { verdict: 'resolved' | 'unresolvable', tradeoffs, checks, reason }
 ```
