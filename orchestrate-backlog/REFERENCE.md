@@ -17,7 +17,7 @@ Add `retryAfterMs: <ms>` when a previous run surfaced a `Retry-After` header —
 > `args` entirely and inline the config as literals**:
 >
 > ```js
-> const cfg = { repo: 'payouri/image_manipulation', readyLabel: 'ready-for-agent', epicLabel: 'epic', maxParallel: 4 }
+> const cfg = { repo: 'your-name/your-repo', readyLabel: 'ready-for-agent', epicLabel: 'epic', maxParallel: 4 }
 > ```
 >
 > then destructure from `cfg` rather than `input`. Workflow persists a script per invocation and you

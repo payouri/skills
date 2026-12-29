@@ -1,7 +1,9 @@
 <!--
-Vendored 2026-07-30 from thermonuclear-review/SKILL.md (body verbatim, frontmatter and title
-dropped, opening sentence reworded). Upstream lives in the waalaxyai repo at
-.cursor/skills/thermonuclear-review/. Refresh by re-copying that file's body and diffing.
+Vendored 2026-07-30 from Cursor's thermo-nuclear-code-quality-review/SKILL.md (body verbatim,
+frontmatter and title dropped, opening sentences reworded). Upstream:
+https://github.com/cursor/plugins/blob/main/thermos/skills/thermo-nuclear-code-quality-review/SKILL.md
+Copyright (c) 2026 Cursor, MIT, full text in maintainability.LICENSE. Refresh by re-copying that
+file's body and diffing.
 -->
 
 # Maintainability rulebook

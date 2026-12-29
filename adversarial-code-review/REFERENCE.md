@@ -56,7 +56,7 @@ if some children deliberately did not land, name their numbers and tell the lens
 rather than reporting them as gaps.
 
 **Vendored, not linked.** `maintainability.md` and `standards.md` are copies — of
-`thermonuclear-review/SKILL.md` and `code-review`'s Fowler smell baseline respectively, provenance in
+Cursor's `thermo-nuclear-code-quality-review/SKILL.md` and `code-review`'s Fowler smell baseline respectively, provenance in
 each file's header. Copying is what makes this skill standalone, and staleness is the price: when
 either upstream changes, refresh by re-copying its body.
 
